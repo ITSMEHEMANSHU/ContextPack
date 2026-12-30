@@ -1,142 +1,71 @@
-# Context Pack
+# ContextPack
 
-Portable, adaptive, zero-trust agentic workflow runner for **RP-3 ("Build Once, Share Forever: Installable Agentic Workflows for Students and Developers")**.
+**Team Excalibur · Incursion 2027 · Round 2 · RP-3**
 
-Workflows are packaged as reusable `.rings.json` manifests containing **goal + tool permissions + approval gates** (no hardcoded paths or sorting rules). Context Pack inspects any local folder, asks Gemini for an ordered plan, deterministically validates every step in a Zero-Trust Safety Gateway, executes safe `pathlib`/`shutil` primitives with backup snapshots, and supports **1-Command Undo**.
+A student has two versions of a lab report, a Java file in a course folder and a screenshot buried under Week 4. **LabPack** finds the candidates, asks the student to pick the report, and prepares a folder of verified copies. Another student can import the workflow settings and repeat the task on their own files.
 
-## Prerequisites
-- Python **3.11+**
-- A Gemini API key (`GEMINI_API_KEY`) — required only for `python cli.py run`; not needed for `workflows`, `test-unsafe`, `log`, `undo`, `reset-demo`, or `pytest`.
+[Project details and results](docs/PROJECT.md) · [Four-minute demo plan](docs/DEMO.md) · [Additional terminal workflows](docs/CLI.md)
 
-## Setup (Windows PowerShell)
+## Run the web demo on Windows
+
+Use Git, Python 3.11 and Chrome or Edge. Open PowerShell in a folder where you want a fresh checkout. If you already have the submission branch open, skip the first two commands. The React build is included. Offline mode needs no API key or Node installation. Installing dependencies initially requires network access or a local package cache.
 
 ```powershell
+git clone --branch Manthan --single-branch https://github.com/ITSMEHEMANSHU/ContextPack.git
+Set-Location ContextPack
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-Copy-Item .env.example .env   # then set GEMINI_API_KEY
-python scripts/setup_demo.py --reset
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn context_pack.api:app --host 127.0.0.1 --port 8000
 ```
 
-## Setup (macOS / Linux)
+Open [ContextPack](http://127.0.0.1:8000/). Leave the terminal running. Stop it with Ctrl+C. If port 8000 is busy, change the command and the browser URL to the same free port. Keep the server on loopback with one worker. This is a local, single-user prototype.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env   # then set GEMINI_API_KEY
-python scripts/setup_demo.py --reset
+## Try the revised report scenario
+
+1. Select workspace **B**, **Offline**, standard output names and the revised report preference. Leave the blocked deletion checkbox off.
+2. Choose **Review permissions**. Read the access request and choose **Allow access** for this synthetic workspace.
+3. Select `Lab04_report_v2.pdf`. Inspect the three proposed copies. Choose **Approve plan**.
+4. Look for **Submission verified**. Inspect `runtime/lab_samples/B/Ready/DEMO017_DSA_L04`. It should contain exactly `Lab04.java`, `report.pdf` and `output.png`. The PDF should match the v2 source byte for byte.
+5. Repeat with the same choices. Identical copies are skipped. Choose the other report to see a separate replacement prompt. Cancel to keep the previous copy.
+
+The prototype checks file identity. Students still review the content and submit their own work.
+
+## Test reuse, consent and recovery
+
+| Try this | Expected result |
+| --- | --- |
+| In A, select **Lab number prefix** and **Original draft**. Export the workflow. Import the JSON in a fresh browser profile and select B. | The preference carries over. Review the suggestion, choose a report and grant access again. Look for `DEMO017_DSA_L04_Labelled` with `Lab04_report.pdf` and `Lab04_output.png`. |
+| Choose **Missing** on a fresh copy. | The missing PNG stops the run. Copy the example PNG from `lab_samples/A/Downloads` to `runtime/lab_samples/Missing/Downloads`, then rescan and approve again. |
+| Choose **Conflict** with standard names. | The existing report requires a separate replacement decision. Decline to preserve it. |
+| Enable **Test a blocked deletion instead**. | The policy refuses the request. Check History. |
+| Select **Custom** in Chrome or Edge. Use a synthetic folder with Lab04 Java, PDF and PNG files. | Review the matched names before copying to the local server. The original folder stays unchanged. |
+
+The exported `Lab04.contextpack.json` contains seven validated settings. Recipients need a compatible ContextPack installation. This is a team-defined recipe format. Native Rings integration has not been verified.
+
+Custom mode accepts up to 24 matching files and 12 MiB combined. Use synthetic data only. Each selection creates a new working copy under `runtime/custom`. Staged files and local logs remain after cancellation. Keep `runtime/`, `.venv/` and `.env` out of Git.
+
+## Optional Gemini suggestions
+
+Create a local `.env` using `.env.example` only if needed. Set `GEMINI_API_KEY` privately. Never show the key in a recording. Select Gemini AI and review the listed relative filenames, destination names and synthetic preference before consenting. The model receives metadata, without file contents. Python checks suggestions against allowed candidates. The user chooses the report and approves the plan. If the request fails, start a new run offline.
+
+## Tests and source
+
+Run these in a second PowerShell terminal at the project root.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q -rs
+.\.venv\Scripts\python.exe cli.py labpack A --block
 ```
 
-## 60-Second RP-3 Terminal Demo
+The second command should report a blocked deletion. Automated AI tests simulate model responses. A symbolic-link test may skip on Windows without the required privilege.
 
-```bash
-# 1. List portable .rings.json workflow manifests
-python cli.py workflows
+| Component | Responsibility |
+| --- | --- |
+| `frontend/app.jsx` | React screens, permission prompts and workflow sharing |
+| `context_pack/api.py` | FastAPI routes, pending decisions, history and results |
+| `context_pack/workspace.py` and `recipe.py` | Validate staged inputs and imported settings |
+| `context_pack/labpack.py` and `planner.py` | Find candidates, request optional suggestions and pause for user decisions |
+| `context_pack/safety.py` and `executor.py` | Check allowed operations, execute copies, log activity and support terminal recovery |
+| `benchmark.py` | Time synthetic trials and validate output against the requested revised report |
 
-# 2. Inspect, plan, dry-run validate, and execute on Folder_A
-python cli.py run --workflow smart-workspace-organizer --target demo_workspaces/Folder_A
-
-# 3. Trigger a live Zero-Trust Safety Gateway block (no API key needed)
-python cli.py test-unsafe --target demo_workspaces/Folder_A
-
-# 4. View the plain-language audit log
-python cli.py log
-
-# 5. Restore Folder_A with one command
-python cli.py undo
-
-# 6. Run the exact same .rings.json on Folder_B (different layout — proves portability)
-python cli.py run --workflow smart-workspace-organizer --target demo_workspaces/Folder_B
-```
-
-## Other Commands
-
-```bash
-python cli.py                                  # Quick-start help screen
-python cli.py run --workflow workflows/lab_submission_prep.rings.json --target demo_workspaces/Folder_B --prompt "Prioritize PDFs and Python scripts"
-python cli.py undo --run-id <run_id>           # Undo a specific run
-python cli.py log --limit 50                   # Show more audit entries
-python cli.py reset-demo                       # Reset Folder_A, Folder_B, and sentinel file
-pytest -v                                      # Run unit & safety tests
-```
-
-## LabPack offline demo
-
-With dependencies installed, run `python cli.py labpack B`. Approve the folder scope,
-choose the revised report (2), and approve the preview. Inspect the three verified
-copies under `runtime/lab_samples/B/Ready/DEMO017_DSA_L04`. Source samples stay clean.
-Run `python cli.py log` to inspect decisions. No model or API key is used by this demo.
-Matching uses Lab 04 filenames and file types. Use synthetic data only.
-
-- A handles one file per role.
-- Missing pauses for a screenshot. Add it under runtime/lab_samples/Missing/Downloads and rerun.
-- Conflict requires typing REPLACE before overwriting the old report.
-- `python cli.py labpack A --block` checks a forbidden delete against the safety policy.
-
-### Optional Gemini recommendations
-
-Set GEMINI_API_KEY in a local, untracked .env file. Optionally set GEMINI_MODEL.
-Use synthetic samples and preferences only. Provider usage may incur charges.
-
-    python cli.py labpack B --ai --prompt "Prefer the revised PDF"
-    python cli.py labpack B --ai --prompt "Prefer the original draft"
-
-Inspect the candidates before consenting. Gemini receives the listed relative names,
-expected destinations and preference, never document bytes. Check whether the suggestion
-changes. Pick a report yourself and approve the preview. Existing outputs need separate
-REPLACE approvals. A rejected model plan stops before copying. Omit --ai and --prompt
-for the offline demo. The automated recommendation tests use simulated responses.
-
-## Local web interface
-
-Run from the repository root with installed requirements and one worker:
-
-    python -m uvicorn context_pack.api:app --host 127.0.0.1 --port 8000
-
-Open http://127.0.0.1:8000/ for the React app. /docs remains available.
-Use only the bundled synthetic data. Select scenario B, review access, choose a PDF
-and approve the preview. Identical outputs are skipped. Conflict demonstrates
-replacement approval. Missing can be rescanned after adding the synthetic PNG to
-runtime/lab_samples/Missing/Downloads. The checkbox tests a blocked delete.
-Optional Gemini requests need a local .env and explicit consent. No API key is
-required for offline mode. History shows local events from all runs.
-Only use this single-user demo on loopback. Keep the development server private.
-
-The built UI is included. To rebuild after editing frontend/app.jsx, run npm install
-and npm run build inside frontend. Third-party licenses are in frontend/LICENSES.txt.
-
-## Share a LabPack workflow
-
-1. In setup, select Lab number prefix and Original draft. Export workflow.
-2. Give Lab04.contextpack.json to another ContextPack user. The recipient needs the
-   same app release and their own synthetic workspace. The file is a ContextPack v1
-   recipe, not an official Rings package or a standalone installer.
-3. In another browser profile, select Import workflow and choose the file. Review the
-   settings, choose a different workspace and grant permissions. AI stays off until
-   the recipient chooses it. No credentials, custom prompts or sample data are exported.
-4. In B, check the workflow suggestion. Choose the report yourself. Approve the preview.
-   The labelled variant writes to Ready/DEMO017_DSA_L04_Labelled separately from
-   standard output. Both variants keep the Java name consistent with its class.
-5. To test missing-input recovery, select Missing and run offline. Copy the sample PNG
-   from runtime/lab_samples/A/Downloads into runtime/lab_samples/Missing/Downloads,
-   click Rescan and grant permission again.
-
-The browser remembers the last settings for this origin. Imports must match the
-allowlisted recipe schema. ContextPack cannot execute scripts or extra actions from it.
-
-## Choose a synthetic folder
-
-Use Chrome or Edge, choose Custom in Workspace and select one folder containing
-Lab04.java, a Lab04 PDF and a Lab04 PNG. The files can be in different subfolders.
-Use invented inputs only. Never select a home directory, real coursework or secrets.
-The browser asks for access. Review the matched filenames and click Copy selected
-files locally to send only those copies to the loopback server. No absolute source
-path is required. Keep the server bound to 127.0.0.1.
-
-Up to 24 matching files, 12 MiB combined. Use short names with letters, numbers,
-spaces, dots, underscores, parentheses or hyphens. Avoid hidden or reserved names.
-Each selection gets a fresh runtime/custom workspace. Staged copies and logs remain
-local after cancellation. Only approve the final preview to create output files.
-If any files are missing, add them to your source sample and select it again.
-The app matches Lab 04 filenames and file types. It does not review academic content.
+To rebuild the frontend after edits, run `npm install` and `npm run build` inside `frontend`. See [third-party notices](frontend/LICENSES.txt).
