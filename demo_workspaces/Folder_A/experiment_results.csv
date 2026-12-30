@@ -1,0 +1,3 @@
+run,accuracy,latency_ms
+1,0.91,42
+2,0.94,39

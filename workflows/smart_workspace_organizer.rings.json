@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "id": "smart-workspace-organizer",
+  "name": "Context Pack — Smart Workspace Organizer",
+  "description": "Inspects any messy student or developer folder, groups files logically, creates clean subfolders, and organizes files safely.",
+  "goal": "Inspect the folder snapshot and organize all loose files into logical, clean subfolders based on file purpose and type. Preserve sensible existing folders when appropriate and do not delete files.",
+  "allowed_tools": ["list_files", "create_folder", "move_file", "rename_file", "copy_file"],
+  "require_approval_for": ["delete_file", "overwrite_file"],
+  "allowed_root": "<USER_SELECTED_FOLDER>"
+}

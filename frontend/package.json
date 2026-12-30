@@ -1,0 +1,1 @@
+{"name":"contextpack-ui","private":true,"scripts":{"build":"node build.cjs"},"dependencies":{"react":"19.2.4","react-dom":"19.2.4","lucide-react":"0.535.0"},"devDependencies":{"esbuild":"0.27.3","playwright":"1.54.2"}}

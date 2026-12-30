@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "id": "lab-submission-prep",
+  "name": "Context Pack — Lab Submission Prep",
+  "description": "Collects lab reports, PDFs, datasets, and source code into a clean Submission/ folder with standardized filenames while skipping temporary or junk files.",
+  "goal": "Inspect the folder snapshot and prepare a clean Submission/ folder for grading. Copy (do not delete) relevant lab PDFs, code files, notebooks, CSV datasets, and final markdown reports into Submission/ with clear, consistent lowercase underscore filenames. Skip temporary, cache, scratch, draft, or junk files and do not delete or overwrite existing files.",
+  "allowed_tools": ["list_files", "create_folder", "copy_file", "rename_file"],
+  "require_approval_for": ["delete_file", "overwrite_file"],
+  "allowed_root": "<USER_SELECTED_FOLDER>"
+}
