@@ -5,3 +5,5 @@ __pycache__/
 .venv/
 runtime/
 demo_workspaces/_backups/
+
+frontend/node_modules/

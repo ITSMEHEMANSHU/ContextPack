@@ -385,7 +385,15 @@ def build_parser() -> argparse.ArgumentParser:
         prog="cli.py",
         description="Context Pack — portable, adaptive, zero-trust agentic workflow runner.",
     )
+    from context_pack.labpack import command as labpack_command
+
     sub = parser.add_subparsers(dest="command")
+    lab = sub.add_parser("labpack", help="Prepare a synthetic Lab 04 submission offline.")
+    lab.add_argument("layout", choices=["A", "B", "Missing", "Conflict"])
+    lab.add_argument("--block", action="store_true", help="Test an out-of-scope delete request.")
+    lab.add_argument("--ai", action="store_true", help="Ask Gemini to propose the Lab 04 pack after permission.")
+    lab.add_argument("--prompt", help="Optional synthetic file preference for --ai.")
+    lab.set_defaults(func=labpack_command)
 
     p_workflows = sub.add_parser("workflows", help="List available .rings.json workflow manifests.")
     p_workflows.set_defaults(func=cmd_workflows)
