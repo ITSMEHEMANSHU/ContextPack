@@ -39,6 +39,17 @@ Open **[the app](http://127.0.0.1:8000/)**. Leave the terminal open. [Health](ht
 
 Installing dependencies initially needs internet access or cached packages. Keep this single-user demo on loopback with **one worker**. Your teammate starts a separate server on their own computer.
 
+### Verify the installation
+
+From the repository root, run this check in a second terminal. It uses temporary folders and a local test client, so you can run it before starting Uvicorn.
+
+| Platform | Command |
+| --- | --- |
+| Windows PowerShell | `.\.venv\Scripts\python.exe -m pytest -q tests/test_api.py::test_repeat` |
+| macOS or Linux | `.venv/bin/python -m pytest -q tests/test_api.py::test_repeat` |
+
+Expect **1 passed**. This checks health, prepares three files, repeats the same request without copying again and replaces only the report after approval. Run the full suite with the same command minus `tests/test_api.py::test_repeat`.
+
 ## First run
 
 Use **B · Revised report** to see how ContextPack handles a choice that a simple file copy cannot resolve.
@@ -186,6 +197,7 @@ The diagram shows a successful run. A denied decision, missing input, rejected s
 | Function | Job |
 | --- | --- |
 | `App`, `instruction`, `update` | Render the current step, translate the report preference into text and save recipe settings locally. |
+| `check`, `restore` | Poll server health every 15 seconds and reload saved settings when the interface opens. |
 | `request`, `send` | Exchange JSON with FastAPI and update the screen with a question, result or error. |
 | `chooseFolder`, `fileContent`, `stageFolder` | Filter browser selections, encode approved files for transfer and create a local working copy. |
 | `importFile`, `exportFile` | Validate and load settings or download the shareable JSON. |
@@ -217,7 +229,7 @@ The diagram shows a successful run. A denied decision, missing input, rejected s
 | [recipe.py](context_pack/recipe.py) | `LabRecipe.destination` selects the output folder. `roles` maps each extension to an output filename. |
 | [workspace.py](context_pack/workspace.py) | `stage` checks relative names, types, sizes and duplicates, then saves accepted data in a unique local directory. |
 | [planner.py](context_pack/planner.py) | `_build_tool_definitions` describes permitted tools. `generate_plan` requests structured Gemini output. `_strip_json_fences` removes Markdown wrappers before parsing. |
-| [models.py](context_pack/models.py) | Pydantic data types describe the workflow policy (WorkflowManifest), proposed steps (PlannedAction and PlanResponse), checked steps (ValidatedAction) and history entries (AuditEntry). |
+| [models.py](context_pack/models.py) | `WorkflowManifest.from_file` validates a JSON manifest and `to_json_bytes` serializes it as UTF-8. Pydantic data types describe the workflow policy (WorkflowManifest), proposed steps (PlannedAction and PlanResponse), checked steps (ValidatedAction) and history entries (AuditEntry). |
 
 </details>
 
@@ -229,7 +241,7 @@ The diagram shows a successful run. A denied decision, missing input, rejected s
 | Functions | Job |
 | --- | --- |
 | `_normalize_raw_path`, `_is_absolute_any_os`, `resolve_safe_path` | Normalize the path, reject absolute paths and parent steps, and check whether the resolved destination stays inside the workspace. |
-| `_is_same_existing_file`, `validate_action`, `validate_plan` | Identify the same underlying file, classify individual operations using workflow permissions and validate the list of steps. |
+| `_is_same_existing_file`, `validate_action`, `validate_plan` | Identify the same underlying file, classify individual operations using workflow permissions (`_blocked` rejects a step, `_needs_approval` flags a decision and `_allowed` accepts a step) and validate the list of steps. |
 
 [executor.py](context_pack/executor.py) implements file operations shared by the workflows. LabPack permits copies and separately approved replacements. The general runner has additional operations subject to its manifest.
 
@@ -251,11 +263,19 @@ The diagram shows a successful run. A denied decision, missing input, rejected s
 | [cli.py](cli.py) | `main` and `build_parser` route commands. `_discover_manifests`, `_resolve_workflow` and `cmd_workflows` find, select and list manifest files. |
 | [cli.py](cli.py) | `cmd_run` drives the general Gemini planner. `_get_api_key` handles credentials and `_prompt_yes_no` asks for decisions. `cmd_test_unsafe`, `cmd_undo`, `cmd_log` and `cmd_reset_demo` implement the other terminal commands. |
 | [cli.py](cli.py) | `_truncate`, `_format_target`, `_print_rule`, `_print_dry_run_table` and `_print_quick_start` format the terminal preview and help. |
-| [inspector.py](context_pack/inspector.py) | `inspect_workspace` walks the general CLI target and returns relative paths, sizes, extensions and folder counts. `_should_skip` filters hidden and internal entries. LabPack uses its own narrower search. |
+| [inspector.py](context_pack/inspector.py) | `inspect_workspace` walks the general CLI target and returns relative paths, sizes, extensions and folder counts. `_walk` visits nested folders. `_should_skip` filters hidden and internal entries. LabPack uses its own narrower search. |
 | [setup_demo.py](scripts/setup_demo.py) | `main`, `setup_demo_workspaces` and `_write_files` prepare the general runner's synthetic Folder_A and Folder_B. A reset can discard demo changes. No reset is required for LabPack. |
 | [benchmark.py](benchmark.py) | `main` selects practice or measurement. `schedule` rotates the order. `trial` prepares a fresh workspace and times the task. `inputs` captures source contents. `verify` checks filenames, bytes and originals. `report` writes the CSV and Markdown results. |
 
 </details>
+
+### Trace a run through the API
+
+Open [the interactive API docs](http://127.0.0.1:8000/docs) while the server is running. To practice cancelling without writing a submission, use **Try it out** on each endpoint below.
+
+1. Send `{"layout":"B","ai":false}` to `POST /runs`. Expect `WAITING` and a `scope` question. Copy the returned token.
+2. Send `{"token":"PASTE_TOKEN_HERE","answer":""}` to `POST /reply` with that token. Expect `CANCEL`. Replaying the token returns HTTP 409.
+3. For a complete example, follow [test_repeat](tests/test_api.py). Each `WAITING` response supplies a fresh token. A fresh B run uses `y` for access, `2` for the revised PDF and `y` for the preview. Always read the current question because existing output can change this sequence.
 
 ## Troubleshooting
 
@@ -264,6 +284,7 @@ The diagram shows a successful run. A denied decision, missing input, rejected s
 | Cloned successfully but the web app is missing | Run `git branch --show-current`. Confirm you have the Manthan checkout and can see `frontend/app.js`. |
 | Python or a package is missing | Check `python --version`. On Windows try `py -3.11 -m venv .venv`. Run the install and server commands with the same virtual environment. |
 | Browser cannot connect | Keep Uvicorn running. If port 8000 is busy, change the port in both the launch command and URL. |
+| HTTP 429 when starting a run | The server allows 12 pending questions. Finish open runs or wait ten minutes for stale questions to expire. |
 | Old question or HTTP 409 | A previous answer, server restart or timeout can invalidate the token. Start a new run and review the current files. |
 | Missing or Conflict behaves differently on a repeat | Working copies persist. Check `runtime/lab_samples/`. For a clean demonstration, use a separate checkout. |
 | Custom folder rejected | Review filenames, depth, reserved names, file count and total size. Use a small synthetic folder. |
