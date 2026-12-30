@@ -63,3 +63,48 @@ class LabTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        from context_pack.executor import list_runs, undo_run
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name) / "ws"
+        runtime = Path(temp.name) / "runtime"
+        copytree(BASE / "lab_samples/Conflict", root)
+        self.report = root / DEST / "report.pdf"
+        self.original = self.report.read_bytes()
+        answers = iter(["y", "y", "REPLACE"])
+        self.assertEqual(run(root, runtime, lambda _: next(answers), lambda _: None), "COMPLETE")
+        self.record = list_runs(runtime_dir=runtime)[0]
+        self.undo = lambda confirm: undo_run(self.record["run_id"], runtime_dir=runtime, confirm=confirm)
+
+    def test_preview_cancel_then_restore(self):
+        preview = []
+        current = self.report.read_bytes()
+        self.undo(lambda lines: preview.extend(lines))
+        self.assertTrue(any("report.pdf" in line for line in preview))
+        self.assertEqual(self.report.read_bytes(), current)
+        self.undo(lambda _: True)
+        self.assertEqual(self.report.read_bytes(), self.original)
+        self.assertFalse(self.report.with_name("output.png").exists())
+
+    def test_later_edit_blocks_all(self):
+        self.report.write_bytes(b"edited")
+        with self.assertRaises(ValueError):
+            self.undo(lambda _: True)
+        self.assertEqual(self.report.read_bytes(), b"edited")
+        self.assertTrue(self.report.with_name("output.png").exists())
+
+    def test_edit_during_preview(self):
+        with self.assertRaises(ValueError):
+            self.undo(lambda _: self.report.write_bytes(b"new"))
+        self.assertEqual(self.report.read_bytes(), b"new")
+
+    def test_changed_backup_blocks_undo(self):
+        backup = next(op["backup_overwritten"] for op in self.record["operations"] if op.get("backup_overwritten"))
+        Path(backup).write_bytes(b"bad")
+        with self.assertRaises(ValueError):
+            self.undo(lambda _: True)
+        self.assertTrue(self.report.exists())

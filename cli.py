@@ -334,8 +334,14 @@ def cmd_undo(args: argparse.Namespace) -> int:
         run_id = latest["run_id"]
 
     try:
-        result = undo_run(run_id, runtime_dir=DEFAULT_RUNTIME_DIR)
-    except FileNotFoundError as exc:
+        def confirm(lines):
+            print(f"Undo preview for {run_id}")
+            for line in lines:
+                print("  ", line)
+            return input("Type UNDO to continue, or Enter to cancel: ").strip() == "UNDO"
+
+        result = undo_run(run_id, runtime_dir=DEFAULT_RUNTIME_DIR, confirm=confirm)
+    except (OSError, ValueError, EOFError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
 
