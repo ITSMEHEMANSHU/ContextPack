@@ -7,8 +7,6 @@ import os
 from typing import Any
 
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
 from pydantic import ValidationError
 
 from .models import PlanResponse, PlannedAction, WorkflowManifest
@@ -118,6 +116,9 @@ def generate_plan(
     )
 
     try:
+        from google import genai
+        from google.genai import types
+
         client = genai.Client(api_key=resolved_key)
         response = client.models.generate_content(
             model=model,

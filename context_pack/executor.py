@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 import json
 import os
 import shutil
@@ -336,6 +338,10 @@ def execute_actions(
         "skipped": skipped,
     }
 
+    try:
+        run_record["undo_state"] = _undo_state(run_record, backups_dir)[0]
+    except (ValueError, OSError) as exc:
+        run_record["undo_blocked"] = str(exc)
     run_file = runs_dir / f"{run_id}.json"
     run_file.write_text(json.dumps(run_record, indent=2), encoding="utf-8")
     return run_record
@@ -358,9 +364,66 @@ def _remove_empty_dirs(dir_paths: list[str], root: Path) -> int:
     return removed
 
 
-def undo_run(run_id: str, *, runtime_dir: Path | None = None) -> dict[str, Any]:
+def _fingerprint(path: Path) -> str:
+    if path.is_symlink() or path.resolve() != path.absolute():
+        raise ValueError(f"Redirected path: {path}")
+    if not path.exists():
+        return "absent"
+    if not path.is_file():
+        raise ValueError(f"Expected a file: {path}")
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _undo_state(record, backups):
+    root = Path(record["root"]).absolute()
+    if root.resolve() != root or not root.is_dir():
+        raise ValueError("Workspace missing or redirected.")
+    backup_root = (backups / record["run_id"]).absolute()
+    state, preview = {}, []
+    for op in reversed(record["operations"]):
+        kind = op["op"]
+        if kind == "list_files":
+            continue
+        for raw in op.get("created_dirs", []):
+            directory = Path(raw).absolute()
+            if root not in directory.parents or directory.resolve() != directory:
+                raise ValueError("Invalid directory in history.")
+            preview.append(f"Remove only if empty: {directory}")
+        if kind == "create_folder":
+            continue
+        if kind not in ("copy_file", "move_file", "rename_file", "delete_file"):
+            raise ValueError("Unknown operation.")
+        target = Path(op.get("dst") or op["path"]).absolute()
+        paths = [target]
+        backup = op.get("backup_overwritten") or op.get("backup_path")
+        if kind in ("move_file", "rename_file"):
+            source = Path(op["src"]).absolute()
+            paths.append(source)
+            preview.append(f"Move {target} back to {source}")
+        elif not backup:
+            preview.append(f"Remove copy: {target}")
+        for path in paths:
+            if root not in path.parents:
+                raise ValueError("File outside workspace.")
+            state[str(path)] = _fingerprint(path)
+        if backup:
+            saved = Path(backup).absolute()
+            if saved != backup_root / target.relative_to(root) or not saved.is_file():
+                raise ValueError(f"Missing or invalid backup for {target}")
+            state[str(saved)] = _fingerprint(saved)
+            preview.append(f"Restore previous file: {target}")
+    return state, preview
+
+
+def undo_run(run_id: str, *, confirm=None, runtime_dir: Path | None = None) -> dict[str, Any]:
     """Reverse all recorded filesystem operations for a run in reverse order."""
-    runs_dir, _, _ = _runtime_paths(runtime_dir)
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z_[a-f0-9]{8}", run_id):
+        raise ValueError("Invalid run ID.")
+    runs_dir, backups, _ = _runtime_paths(runtime_dir)
     run_file = runs_dir / f"{run_id}.json"
     if not run_file.exists():
         raise FileNotFoundError(f"Run record not found: {run_id}")
@@ -375,6 +438,15 @@ def undo_run(run_id: str, *, runtime_dir: Path | None = None) -> dict[str, Any]:
             "message": f"Run {run_id} was already undone.",
         }
 
+    if record.get("run_id") != run_id or "undo_state" not in record:
+        raise ValueError("No verified snapshot for this run. Undo blocked.")
+    state, preview = _undo_state(record, backups)
+    if state != record["undo_state"]:
+        raise ValueError("Output or backup changed since execution. Undo blocked.")
+    if confirm is not None and not confirm(preview):
+        return {"message": "Cancelled. No files changed.", "restored": 0, "errors": []}
+    if _undo_state(record, backups)[0] != state:
+        raise ValueError("Files changed during confirmation. Undo blocked.")
     root = Path(record["root"]).resolve()
     operations: list[dict[str, Any]] = record.get("operations", [])
     restored = 0
@@ -417,13 +489,14 @@ def undo_run(run_id: str, *, runtime_dir: Path | None = None) -> dict[str, Any]:
 
             elif kind == "create_folder":
                 created_dirs = list(op.get("created_dirs", []))
-                if op.get("path") and op["path"] not in created_dirs:
-                    created_dirs.append(op["path"])
                 if _remove_empty_dirs(created_dirs, root) > 0:
                     restored += 1
         except Exception as exc:
             errors.append(f"{kind} ({op.get('action_id', '?')}): {exc}")
 
+    if errors:
+        append_audit("FAILED", "undo_run", str(errors), runtime_dir=runtime_dir)
+        return {"message": "Incomplete undo. Inspect files.", "restored": restored, "errors": errors}
     record["undone"] = True
     record["undone_at"] = _utc_now_iso()
     run_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
