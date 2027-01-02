@@ -190,6 +190,8 @@ function fileContent(file) {
   })
 }
 
+import { wav16k, sectionText, readAloud } from './speech.js'
+
 function App() {
   const [lang, setLang] = useState(() => {
     try { return localStorage.getItem(langStorage) === 'hi' ? 'hi' : 'en' } catch { return 'en' }
@@ -211,7 +213,12 @@ function App() {
   const [speaking, setSpeaking] = useState(false)
   const [voiceNote, setVoiceNote] = useState('')
   const recorderRef = useRef(null)
-  const chunksRef = useRef([])
+  const sectionRef = useRef(null)
+  const prefRef = useRef(null)
+  const [transcribing, setTranscribing] = useState(false)
+  const [browserMic, setBrowserMic] = useState(false)
+  const voiceBusy = recording || transcribing
+  const useSarvam = sarvamReady && !browserMic
   const audioRef = useRef(null)
 
   const [recipe, setRecipe] = useState(standard)
@@ -295,7 +302,9 @@ function App() {
   }
 
   function update(next, message = 'Settings updated. Export to share the new version.') {
-    setRecipe(next); setPref(instruction(next)); setNote(message)
+    setRecipe(next)
+    if (next.report !== recipe.report || message.startsWith("Workflow imported")) setPref(instruction(next))
+    setNote(message)
     try { localStorage.setItem(storage, JSON.stringify(next)) } catch { setNote('Settings applied for this visit only.') }
   }
 
@@ -320,93 +329,84 @@ function App() {
     setNote('Export prepared. Only the workflow rules are included.')
   }
 
-  async function toggleMic() {
-    setVoiceNote('')
-    if (recording && recorderRef.current) {
-      recorderRef.current.stop()
-      setRecording(false)
-      return
-    }
-    if (sarvamReady && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-        const recorder = new MediaRecorder(stream)
-        chunksRef.current = []
-        recorder.ondataavailable = ev => { if (ev.data.size > 0) chunksRef.current.push(ev.data) }
-        recorder.onstop = async () => {
-          stream.getTracks().forEach(track => track.stop())
-          const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
-          const form = new FormData()
-          form.append('file', blob, 'recording.webm')
-          form.append('lang', lang)
-          setVoiceNote(lang === 'hi' ? 'Sarvam Saaras से टेक्स्ट बनाया जा रहा है…' : 'Transcribing with Sarvam Saaras…')
-          try {
-            const res = await fetch('/voice/stt', { method: 'POST', body: form })
-            if (!res.ok) {
-              const errData = await res.json().catch(() => ({}))
-              throw Error(errData.detail || 'STT failed')
-            }
-            const data = await res.json()
-            if (data.transcript) {
-              setPref(data.transcript)
-              setVoiceNote((lang === 'hi' ? 'सुना गया: ' : 'Heard (Sarvam): ') + data.transcript)
-            } else {
-              setVoiceNote(lang === 'hi' ? 'कोई आवाज़ नहीं मिली।' : 'No speech detected.')
-            }
-          } catch (e) {
-            setVoiceNote('Sarvam STT error: ' + e.message)
-          }
-        }
-        recorderRef.current = recorder
-        recorder.start()
-        setRecording(true)
-        return
-      } catch (e) {
-        setVoiceNote('Mic error: ' + e.message)
-      }
-    }
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!SR) {
-      setVoiceNote(lang === 'hi' ? 'ब्राउज़र में माइक सपोर्ट उपलब्ध नहीं है।' : 'Speech recognition unavailable in this browser.')
-      return
-    }
-    const rec = new SR()
-    rec.lang = lang === 'hi' ? 'hi-IN' : 'en-IN'
-    rec.onresult = ev => {
-      const txt = ev.results[0]?.[0]?.transcript || ''
-      if (txt) { setPref(txt); setVoiceNote('Heard (Browser): ' + txt) }
-    }
-    rec.onerror = () => setVoiceNote('Browser mic error.')
-    rec.start()
+  function acceptTranscript(value) {
+    const text = value?.trim()
+    if (!text) return setVoiceNote('No speech detected. Try again or type your preference.')
+    setPref(text)
+    setVoiceNote(text.length > 250 ? 'Shorten your preference to 250 characters.' : 'Preference filled. Review the text below.')
+    requestAnimationFrame(() => { prefRef.current?.focus(); prefRef.current?.setSelectionRange(0,0) })
   }
 
-  async function speakText(textToSpeak) {
-    if (!textToSpeak || speaking) return
-    setSpeaking(true); setVoiceNote('')
-    if (sarvamReady) {
-      try {
-        const res = await request('/voice/tts', { text: textToSpeak, lang })
-        if (audioRef.current) audioRef.current.pause()
-        const audio = new Audio('data:' + res.mime_type + ';base64,' + res.audio_base64)
-        audioRef.current = audio
-        audio.onended = () => setSpeaking(false)
-        audio.onerror = () => setSpeaking(false)
-        await audio.play()
-        return
-      } catch (e) {
-        setVoiceNote('Sarvam TTS fallback: ' + e.message)
+  async function toggleMic() {
+    if (recording) { recorderRef.current?.stop(); return }
+    setVoiceNote('')
+    if (!useSarvam) {
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+      if (!Recognition) return setVoiceNote('Browser dictation unavailable. Type your preference or use Windows + H.')
+      const rec = new Recognition()
+      rec.lang = lang === 'hi' ? 'hi-IN' : 'en-IN'
+      rec.onresult = ev => acceptTranscript(ev.results[0]?.[0]?.transcript)
+      rec.onerror = ev => setVoiceNote('Browser dictation: ' + ev.error + '. Try typing or Windows + H.')
+      rec.onend = () => setRecording(false)
+      recorderRef.current = rec
+      try { rec.start(); setRecording(true) } catch (e) { setVoiceNote(e.message) }
+      return
+    }
+    let stream
+    setTranscribing(true)
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({audio:true})
+      const recorder = new MediaRecorder(stream)
+      const chunks = []
+      recorder.ondataavailable = ev => { if (ev.data.size) chunks.push(ev.data) }
+      recorder.onstop = async () => {
+        clearTimeout(timer)
+        stream.getTracks().forEach(track=>track.stop())
+        setRecording(false)
+        setTranscribing(true)
+        setVoiceNote('Transcribing…')
+        try {
+          const form = new FormData()
+          form.append('file', await wav16k(new Blob(chunks, {type:recorder.mimeType})), 'recording.wav')
+          form.append('lang', lang)
+          const res = await fetch('/voice/stt',{method:'POST',body:form})
+          const data = await res.json()
+          if (!res.ok) throw Error(data.detail || 'Speech service unavailable.')
+          acceptTranscript(data.transcript)
+        } catch (e) {
+          setVoiceNote(e.message + ' Switch to Browser microphone and speak again, or type your preference.')
+        } finally { setTranscribing(false) }
       }
-    }
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-      const utter = new SpeechSynthesisUtterance(textToSpeak)
-      utter.lang = lang === 'hi' ? 'hi-IN' : 'en-IN'
-      utter.onend = () => setSpeaking(false)
-      utter.onerror = () => setSpeaking(false)
-      window.speechSynthesis.speak(utter)
-    } else {
-      setSpeaking(false)
-    }
+      recorderRef.current = recorder
+      recorder.start()
+      const timer = setTimeout(()=>{ if (recorder.state === 'recording') recorder.stop() }, 25000)
+      setRecording(true)
+    } catch (e) {
+      stream?.getTracks().forEach(track=>track.stop())
+      setVoiceNote('Microphone unavailable. Check site permissions or type your preference.')
+    } finally { setTranscribing(false) }
+  }
+
+  function stopReading() {
+    audioRef.current?.abort()
+    setSpeaking(false)
+  }
+
+  useEffect(() => { stopReading() }, [run, logs, stageReview, lang])
+  async function listen() {
+    if (speaking) return stopReading()
+    const text = sectionText(sectionRef.current)
+    if (sarvamReady && !window.confirm(lang === 'hi'
+      ? 'इस चरण का पाठ, फ़ाइल नाम और प्राथमिकताएँ Sarvam AI को भेजें?'
+      : 'Read this step using Sarvam AI? Visible text, including filenames and preferences, will be sent.')) return
+    const controller = new AbortController()
+    audioRef.current = controller
+    setSpeaking(true)
+    setVoiceNote('')
+    try {
+      await readAloud(text,lang,sarvamReady,controller.signal,()=>setVoiceNote('Using browser speech instead.'))
+    } catch (e) { if (!controller.signal.aborted) setVoiceNote(e.message) }
+    finally { if (audioRef.current === controller) setSpeaking(false) }
   }
 
   const custom = layout === 'Custom'
@@ -430,7 +430,11 @@ function App() {
   const wsKey = custom ? workspace : layout
   const resultUrl = fname => '/result/' + wsKey + '/' + fname + '?naming=' + recipe.naming
   const activeStep = !run ? 0 : !q ? 3 : ['scope', 'gemini'].includes(k) ? 1 : 2
-  const speakable = k ? (title + '. ' + (q.prompt || '')) : (title + '. ' + (msgs.at(-1) || ''))
+  const gmail = 'https://mail.google.com/mail/?' + new URLSearchParams({
+    view:'cm', fs:'1', su: (lang === 'hi' ? 'सबमिशन: ' : 'Submission: ') + folder,
+    body: (lang === 'hi' ? 'नमस्ते,\n\nमेरे असाइनमेंट की फ़ाइलें' : 'Hello,\n\nMy lab submission') +
+      ' (' + zipName + ')\n' + names.join('\n') + (lang === 'hi' ? '\n\nधन्यवाद' : '\n\nBest regards,')
+  })
 
   return <>
     <header>
@@ -478,7 +482,7 @@ function App() {
         </section>
       ) : (
         <div className="grid">
-          <section aria-live="polite">
+          <section ref={sectionRef} aria-live="polite">
             <div className="steps">
               {t.steps.map((x, i) => (
                 <span key={x} className={i === activeStep ? 'active' : ''}>{i + 1} &nbsp;{x}</span>
@@ -487,16 +491,12 @@ function App() {
 
             <div className="sidehead" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
               <h2 style={{ marginBottom: 0 }}>{stageReview ? t.reviewSelected : run ? title : t.configure}</h2>
-              {run && (
-                <button className="light" disabled={speaking} onClick={() => {
-                  if (!sarvamReady || window.confirm(lang === 'hi' ? 'आवाज़ के लिए यह टेक्स्ट Sarvam AI को भेजें?' : 'Send this prompt or status to Sarvam AI for speech?')) speakText(speakable)
-                }}>
-                  <Volume2 size={16} />{speaking ? t.speaking : t.speak}
-                </button>
-              )}
+              <button data-silent="true" className="light" disabled={voiceBusy} onClick={listen}>
+                <Volume2 size={16} />{speaking ? t.recording : t.speak}
+              </button>
             </div>
 
-            {voiceNote && <p className="hint" style={{ color: '#2450ce', marginBottom: 8 }}>{voiceNote}</p>}
+            {voiceNote && <p data-silent="true" role="status" className="hint" style={{ color: '#2450ce', marginBottom: 8 }}>{voiceNote}</p>}
 
             {stageReview && <>
               <p>Only the files below will be read and copied into this computer’s local ContextPack runtime. Originals are never changed.</p>
@@ -564,13 +564,15 @@ function App() {
                 {ai && !block && <>
                   <label htmlFor="pref">{t.prefLabel}</label>
                   <div className="voice-row">
-                    <input id="pref" value={pref} maxLength={250} onChange={e => setPref(e.target.value)} />
-                    <button type="button" className={'light mic-btn' + (recording ? ' rec' : '')} onClick={toggleMic}>
+                    <textarea ref={prefRef} id="pref" rows={3} autoComplete="off" readOnly={voiceBusy} value={pref} maxLength={250} onChange={e => setPref(e.target.value)} />
+                    <button type="button" disabled={transcribing || speaking} className={'light mic-btn' + (recording ? ' rec' : '')} onClick={toggleMic}>
                       {recording ? <MicOff size={16} /> : <Mic size={16} />}
                       {recording ? t.recording : t.mic}
                     </button>
                   </div>
-                  <p className="hint">{sarvamReady ? 'Speak sends recorded audio to Sarvam AI for transcription. Click again to stop.' : 'Speech recognition may send audio to your browser provider.'}</p>
+                  <small>{pref.length}/250</small>
+                  {sarvamReady && <label className="check"><input type="checkbox" disabled={voiceBusy} checked={browserMic} onChange={e=>setBrowserMic(e.target.checked)} />Browser microphone</label>}
+                  <p className="hint">{useSarvam ? 'Speak sends recorded audio to Sarvam AI for transcription. Click again to stop.' : 'Speech recognition may send audio to your browser provider.'}</p>
                 </>}
 
                 {!block && (
@@ -587,7 +589,7 @@ function App() {
                   </label>
                 )}
 
-                <button className="primary" disabled={busy || online === false || (custom && !selected.length)} onClick={start}>
+                <button className="primary" disabled={busy || voiceBusy || (ai && pref.length > 250) || online === false || (custom && !selected.length)} onClick={start}>
                   {t.reviewPerms} <ArrowRight />
                 </button>
               </fieldset>
@@ -675,11 +677,19 @@ function App() {
               <p>{msgs.at(-1)}</p>
               {done && <div className="notice">{target}</div>}
               {packaged && (
+                <>
+                <div className="notice">
+                  <strong>{lang === 'hi' ? 'ईमेल अभी भेजा नहीं गया है' : 'Email ready for review · Unsent'}</strong>
+                  <p>{lang === 'hi' ? 'ZIP डाउनलोड करें। Gmail में प्राप्तकर्ता जोड़ें, ZIP संलग्न करें और जाँच के बाद भेजें।' :
+                    'Download the ZIP first. Gmail opens with the subject and message only. Add the recipient, attach the ZIP, review and send.'}</p>
+                  <a className="pack-btn" href={gmail} target="_blank" rel="noopener noreferrer"><Mail size={16}/>{lang === 'hi' ? 'Gmail में लिखें' : 'Compose in Gmail'}</a>
+                  <p className="hint">The .eml alternative includes the ZIP and opens in your default mail app. Replace the sample address.</p>
+                </div>
                 <div className="pack-links">
                   <a className="pack-btn" href={resultUrl(zipName)}><Package size={16} />{zipName}</a>
                   <a className="pack-btn" href={resultUrl('submission_draft.eml')}><Mail size={16} />submission_draft.eml</a>
                   <a className="pack-btn" href={resultUrl('submission_summary.txt')}><FileText size={16} />submission_summary.txt</a>
-                </div>
+                </div></>
               )}
               {run.status === 'MISSING' && custom && <p>Add the missing file to your synthetic folder, then choose it again.</p>}
               {run.status === 'MISSING' && !custom && <p>Add the sample PNG to {scope}Downloads before rescanning.</p>}

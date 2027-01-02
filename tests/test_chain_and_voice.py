@@ -106,10 +106,12 @@ def test_sarvam_stt_and_tts_mocked(monkeypatch):
         stt = transcribe_audio(b"fakeaudio", "clip.webm", "audio/webm", "hi")
         assert stt["transcript"] == "पुरानी रिपोर्ट चुनें"
         stt_call = mock_client.post.call_args_list[0]
+        assert stt_call.kwargs["data"]["mode"] == "transcribe"
         assert stt_call.kwargs["headers"]["api-subscription-key"] == "test-secret-key"
 
         tts = synthesize_speech("नमस्ते", lang="hi")
         assert tts["audio_base64"] == fake_wav
+        assert tts["audio_parts"] == [fake_wav]
         assert tts["language_code"] == "hi-IN"
         tts_call = mock_client.post.call_args_list[1]
         assert tts_call.kwargs["json"]["target_language_code"] == "hi-IN"

@@ -61,7 +61,7 @@ def transcribe_audio(
     if len(audio_bytes) > 10 * 1024 * 1024:
         raise ValueError("Audio file exceeds the 10 MB limit.")
 
-    data: dict[str, str] = {"model": DEFAULT_STT_MODEL}
+    data: dict[str, str] = {"model": DEFAULT_STT_MODEL, "mode": "transcribe"}
     if language_code and language_code in LANG_MAP:
         data["language_code"] = LANG_MAP[language_code]
 
@@ -139,7 +139,8 @@ def synthesize_speech(
         raise RuntimeError("Sarvam TTS returned no audio data.")
 
     return {
-        "audio_base64": "".join(audios),
+        "audio_base64": audios[0],
+        "audio_parts": audios,
         "mime_type": "audio/wav",
         "language_code": target_lang,
         "model": DEFAULT_TTS_MODEL,

@@ -78,6 +78,8 @@ Repeat B with **Chain Workflow 2** checked and the same PDF. Even if the files a
 | `submission_summary.txt` | UTC time, file sizes and abbreviated SHA-256 fingerprints. |
 | `submission_draft.eml` | Unsent message with the ZIP attached. Open in a mail client, replace the example recipient and review the contents. The app sends nothing. |
 
+**Compose in Gmail** opens a new message in your browser with a suggested subject and body. Download the ZIP, enter the recipient and attach the ZIP yourself before sending. This link sends the subject and message text to Gmail when opened. It cannot attach local files. The .eml option uses your computer's default mail application.
+
 Changing a selected file can make the last package obsolete. Approve **Archive previous files** to move the old ZIP, draft and summary to `PreviousPackages/<id>/` inside the workspace before the new copies are made. Declining cancels the change. Skipping packaging after a change leaves only the current files in Ready. Repackaging unchanged files asks before backing up and replacing existing outputs.
 
 LabPack checks inputs and outputs again after packaging approval. If they changed, start again. The executor records the archive moves, copies and new package together for undo. Packaging alone gets its own run. Later edits can block undo. Review the preview before confirming. Downloads saved elsewhere are independent copies.
@@ -86,7 +88,9 @@ LabPack checks inputs and outputs again after packaging approval. If they change
 
 Use the language button to switch between English and Hindi. It also sets the summary and draft language. Some prompts and log entries remain in English. Language, packaging, AI and approvals stay local to each user and are separate from exported recipe settings.
 
-**Speak** fills the Gemini preference field. Stop recording and review the transcript before continuing. **Listen** reads a question or status. Neither control authorizes file changes. With a local `SARVAM_API_KEY`, audio or spoken text goes to Sarvam AI. Without a key the app tries browser speech features, which may use an external provider. Use synthetic data and allow microphone access only for the demo. Gemini suggestions need a separate `GEMINI_API_KEY` and consent. Restart the server after editing `.env`. Never put secrets in Git or a recording.
+**Speak** fills the Gemini preference field. Stop recording and review the transcript before continuing. The browser converts recordings to 16 kHz mono WAV. Stop after speaking or wait for the 25-second limit. On a provider error the existing preference stays intact. Select **Browser microphone** and speak again, or focus the text area and use Windows + H. Dictation updates the editable text only. The report dropdown is a separate recipe setting.
+
+**Listen** reads the current workflow panel, including instructions, choices and available actions. It excludes the sidebar and collapsed details. Choose **Stop** to interrupt. With Sarvam configured, review the confirmation before sharing visible text for playback. Neither control authorizes file changes. With a local `SARVAM_API_KEY`, audio or spoken text goes to Sarvam AI. Without a key the app tries browser speech features, which may use an external provider. Use synthetic data and allow microphone access only for the demo. Gemini suggestions need a separate `GEMINI_API_KEY` and consent. Restart the server after editing `.env`. Never put secrets in Git or a recording.
 
 ## Share a workflow
 
