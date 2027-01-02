@@ -4,7 +4,7 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -12,6 +12,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .recipe import LabRecipe
 from .executor import read_audit_log
 from .labpack import BASE, prepare_samples, workflow
+from .voice import has_sarvam_key, synthesize_speech, transcribe_audio
 
 app = FastAPI(title="ContextPack | LabPack", version="0.2")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
@@ -26,11 +27,18 @@ async def local_only(request: Request, call_next):
         size = request.headers.get("content-length", "")
         if not size.isdigit() or len(size) > 9 or int(size) > 17 * 1024 * 1024:
             return JSONResponse({"detail": "Folder request too large"}, status_code=413)
+    if request.url.path == "/voice/stt" and request.method == "POST":
+        size = request.headers.get("content-length", "")
+        if size.isdigit() and int(size) > 11 * 1024 * 1024:
+            return JSONResponse({"detail": "Audio upload too large"}, status_code=413)
     origin = request.headers.get("origin")
     if origin and origin != str(request.base_url).rstrip("/"):
         return JSONResponse({"detail": "Use the local origin"}, status_code=403)
-    if request.method == "POST" and not request.headers.get("content-type","").startswith("application/json"):
+    ctype = request.headers.get("content-type", "")
+    if request.method == "POST" and request.url.path != "/voice/stt" and not ctype.startswith("application/json"):
         return JSONResponse({"detail": "JSON required"}, status_code=415)
+    if request.method == "POST" and request.url.path == "/voice/stt" and not ctype.startswith("multipart/form-data"):
+        return JSONResponse({"detail": "Multipart audio upload required"}, status_code=415)
     return await call_next(request)
 
 
@@ -41,6 +49,8 @@ class Start(BaseModel):
     preference: str | None = Field(default=None, max_length=250)
     block: bool = False
     recipe: LabRecipe | None = None
+    chain: bool = False
+    lang: Literal["en", "hi"] = "en"
 
 
 class Reply(BaseModel):
@@ -90,7 +100,8 @@ def start(body: Start):
         samples = prepare_samples(RUNTIME)
         messages = []
         flow = workflow(samples / body.layout, RUNTIME, messages.append, body.block,
-                        ai=body.ai, preference=body.preference, recipe=body.recipe)
+                        ai=body.ai, preference=body.preference, recipe=body.recipe,
+                        chain=body.chain, lang=body.lang)
         return advance(flow, messages)
 
 
@@ -130,8 +141,10 @@ def asset_file(asset: Literal["app.js", "style.css"]):
 @app.get("/result/{layout}/{name}")
 def result_file(layout: str, name: str,
                 naming: Literal["standard", "labelled"] = "standard"):
-    allowed = ROLES.values() if naming == "standard" else ("Lab04.java", "Lab04_report.pdf", "Lab04_output.png")
+    base_files = tuple(ROLES.values()) if naming == "standard" else ("Lab04.java", "Lab04_report.pdf", "Lab04_output.png")
     dest = DEST + ("_Labelled" if naming == "labelled" else "")
+    zip_name = dest.split("/")[-1] + ".zip"
+    allowed = (*base_files, zip_name, "submission_draft.eml", "submission_summary.txt")
     if name not in allowed:
         raise HTTPException(404, "Unknown file")
     import re
@@ -167,6 +180,8 @@ class FolderSelection(BaseModel):
     recipe: LabRecipe
     ai: bool = False
     preference: str | None = Field(default=None, max_length=250)
+    chain: bool = False
+    lang: Literal["en", "hi"] = "en"
 
 
 @app.post("/workspace")
@@ -184,5 +199,46 @@ def selected_folder(body: FolderSelection):
             raise HTTPException(422, "Could not stage files. Use shorter names and check disk space.") from None
         messages = []
         flow = workflow(root, RUNTIME, messages.append, ai=body.ai,
-                        preference=body.preference, recipe=body.recipe)
+                        preference=body.preference, recipe=body.recipe,
+                        chain=body.chain, lang=body.lang)
         return {**advance(flow, messages), "workspace": root.name}
+
+
+class TTSRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=1500)
+    lang: Literal["en", "hi", "mr"] = "hi"
+
+
+@app.get("/voice/status")
+def voice_status():
+    """Return whether Sarvam AI voice credentials are configured (never exposes the key)."""
+    return {"sarvam_configured": has_sarvam_key()}
+
+
+@app.post("/voice/stt")
+async def voice_stt(file: UploadFile = File(...), lang: str | None = Form(default=None)):
+    """Transcribe short audio via Sarvam AI Saaras STT."""
+    try:
+        audio_bytes = await file.read()
+        return transcribe_audio(
+            audio_bytes,
+            filename=file.filename or "recording.webm",
+            content_type=file.content_type or "audio/webm",
+            language_code=lang,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
+@app.post("/voice/tts")
+def voice_tts(body: TTSRequest):
+    """Synthesize speech via Sarvam AI Bulbul TTS."""
+    try:
+        return synthesize_speech(body.text, lang=body.lang)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from None

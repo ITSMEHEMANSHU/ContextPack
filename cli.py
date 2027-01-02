@@ -386,6 +386,49 @@ def cmd_reset_demo(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tts(args: argparse.Namespace) -> int:
+    import base64
+    from context_pack.voice import synthesize_speech
+
+    result = synthesize_speech(args.text, lang=args.lang)
+    out_path = Path(args.output).expanduser().resolve() if args.output else (DEFAULT_RUNTIME_DIR / "tts_output.wav")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(base64.b64decode(result["audio_base64"]))
+    print(f"Saved Sarvam TTS ({result['model']}, {result['language_code']}) to: {out_path}")
+
+    if args.play:
+        if sys.platform == "win32":
+            import winsound
+
+            print("Playing audio...")
+            winsound.PlaySound(str(out_path), winsound.SND_FILENAME)
+        else:
+            print("Playback flag is supported natively on Windows. Open the saved WAV file to listen.")
+    return 0
+
+
+def cmd_stt(args: argparse.Namespace) -> int:
+    import mimetypes
+    from context_pack.voice import transcribe_audio
+
+    audio_path = Path(args.audio).expanduser().resolve()
+    if not audio_path.exists() or not audio_path.is_file():
+        print(f"[ERROR] Audio file not found: {audio_path}", file=sys.stderr)
+        return 1
+
+    mime_type, _ = mimetypes.guess_type(str(audio_path))
+    result = transcribe_audio(
+        audio_path.read_bytes(),
+        filename=audio_path.name,
+        content_type=mime_type or "audio/wav",
+        language_code=args.lang,
+    )
+    print(f"Model:    {result['model']}")
+    print(f"Language: {result['language_code']}")
+    print(f"Text:     {result['transcript']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cli.py",
@@ -399,6 +442,8 @@ def build_parser() -> argparse.ArgumentParser:
     lab.add_argument("--block", action="store_true", help="Test an out-of-scope delete request.")
     lab.add_argument("--ai", action="store_true", help="Ask Gemini to propose the Lab 04 pack after permission.")
     lab.add_argument("--prompt", help="Optional synthetic file preference for --ai.")
+    lab.add_argument("--chain", action="store_true", help="Chain Workflow 2: create ZIP, summary, and local .eml email draft after approval.")
+    lab.add_argument("--lang", choices=["en", "hi"], default="en", help="Output language for chained summary and email draft (default: en).")
     lab.set_defaults(func=labpack_command)
 
     p_workflows = sub.add_parser("workflows", help="List available .rings.json workflow manifests.")
@@ -442,15 +487,218 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_reset.set_defaults(func=cmd_reset_demo)
 
+    p_tts = sub.add_parser("tts", help="Convert text to speech via Sarvam AI Bulbul TTS.")
+    p_tts.add_argument("text", help="Text to speak (English, Hindi, or Marathi).")
+    p_tts.add_argument("--lang", choices=["en", "hi", "mr"], default="hi", help="Target language (default: hi).")
+    p_tts.add_argument("--output", default=None, help="Output WAV file path (default: runtime/tts_output.wav).")
+    p_tts.add_argument("--play", action="store_true", help="Play the generated WAV aloud on Windows.")
+    p_tts.set_defaults(func=cmd_tts)
+
+    p_stt = sub.add_parser("stt", help="Transcribe an audio file via Sarvam AI Saaras STT.")
+    p_stt.add_argument("audio", help="Path to an audio file (.wav, .mp3, .webm, etc.).")
+    p_stt.add_argument("--lang", choices=["en", "hi", "mr"], default=None, help="Optional language hint.")
+    p_stt.set_defaults(func=cmd_stt)
+
     return parser
+
+
+def _maybe_speak(text: str, lang: str, voice_on: bool) -> None:
+    """Optionally speak a short status message via Sarvam Bulbul TTS on Windows."""
+    if not voice_on:
+        return
+    try:
+        import base64
+        from context_pack.voice import has_sarvam_key, synthesize_speech
+
+        if not has_sarvam_key():
+            return
+        result = synthesize_speech(text, lang=lang)
+        out_path = DEFAULT_RUNTIME_DIR / "agent_tts.wav"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(base64.b64decode(result["audio_base64"]))
+        if sys.platform == "win32":
+            import winsound
+
+            winsound.PlaySound(str(out_path), winsound.SND_FILENAME)
+    except Exception:
+        pass
+
+
+def _ask_line(prompt: str, default: str = "") -> str:
+    try:
+        val = input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        raise
+    return val if val else default
+
+
+def _interactive_agent() -> int:
+    """Single-command interactive ContextPack agent loop."""
+    from context_pack.labpack import prepare_samples, run as labpack_run
+    from context_pack.voice import has_sarvam_key
+
+    lang = "en"
+    voice_on = False
+    sarvam_ok = has_sarvam_key()
+
+    print()
+    _print_rule(76)
+    print("  ContextPack Agent — Safe, Portable, Zero-Trust Desktop Assistant")
+    print("  Tip: You can still run direct subcommands (e.g. `python cli.py --help`).")
+    _print_rule(76)
+
+    while True:
+        lang_label = "हिंदी (hi)" if lang == "hi" else "English (en)"
+        voice_label = "ON (Sarvam)" if voice_on else ("OFF (Sarvam ready)" if sarvam_ok else "OFF (no key)")
+        print()
+        if lang == "hi":
+            print(f"आप क्या करना चाहते हैं?   [भाषा: {lang_label} | आवाज़: {voice_label}]")
+            print("  1. किसी भी फ़ोल्डर को व्यवस्थित करें (AI एजेंट — .rings.json)")
+            print("  2. Lab 04 सबमिशन + ZIP और ईमेल ड्राफ्ट बनाएँ (LabPack + Chaining)")
+            print("  3. सुरक्षा ब्लॉक टेस्ट करें (बाहरी फ़ाइल डिलीट रोकने का डेमो)")
+            print("  4. गतिविधि लॉग देखें (Audit Log)")
+            print("  5. पिछला रन वापस करें (Undo)")
+            print("  6. डेमो फ़ोल्डर रीसेट करें")
+            print("  7. भाषा बदलें (EN <-> हिंदी)")
+            print("  8. आवाज़ (Sarvam TTS) चालू/बंद करें")
+            print("  0. बाहर निकलें")
+        else:
+            print(f"What would you like to do?   [Language: {lang_label} | Voice: {voice_label}]")
+            print("  1. Organize any folder (Adaptive AI Agent — .rings.json)")
+            print("  2. Prepare Lab 04 + Chained ZIP & Email Draft (LabPack)")
+            print("  3. Test Safety Block (try deleting an outside file)")
+            print("  4. View Activity Log")
+            print("  5. Undo Last Run")
+            print("  6. Reset Demo Folders")
+            print("  7. Switch Language (EN <-> हिंदी)")
+            print("  8. Toggle Voice Output (Sarvam Bulbul TTS)")
+            print("  0. Exit")
+
+        try:
+            choice = _ask_line("\nSelect [0-8]: ")
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye!")
+            return 0
+
+        try:
+            if choice == "0" or choice.lower() in {"q", "quit", "exit"}:
+                bye = "अलविदा!" if lang == "hi" else "Goodbye!"
+                print(bye)
+                _maybe_speak(bye, lang, voice_on)
+                return 0
+
+            elif choice == "1":
+                manifests = _discover_manifests()
+                if not manifests:
+                    print("No `.rings.json` manifests found in workflows/.")
+                    continue
+                print("\nAvailable workflows:")
+                for idx, (_, m) in enumerate(manifests, start=1):
+                    print(f"  {idx}. {m.id} — {m.name}")
+                wf_pick = _ask_line(f"Workflow [1-{len(manifests)}, default 1]: ", "1")
+                if wf_pick.isdigit() and 1 <= int(wf_pick) <= len(manifests):
+                    wf_id = manifests[int(wf_pick) - 1][1].id
+                else:
+                    wf_id = wf_pick
+
+                print("\nTarget folder:  1. demo_workspaces/Folder_A   2. demo_workspaces/Folder_B   (or type any path)")
+                t_pick = _ask_line("Target [default 1]: ", "1")
+                target = (
+                    str(DEFAULT_DEMO_DIR / "Folder_A") if t_pick == "1"
+                    else str(DEFAULT_DEMO_DIR / "Folder_B") if t_pick == "2"
+                    else t_pick
+                )
+                extra = _ask_line("Optional extra instruction (Enter to skip): ")
+                ns = argparse.Namespace(
+                    workflow=wf_id,
+                    target=target,
+                    prompt=extra or None,
+                    model=DEFAULT_MODEL,
+                )
+                cmd_run(ns)
+                _maybe_speak(
+                    "कार्य पूरा हो गया।" if lang == "hi" else "Workflow finished.",
+                    lang,
+                    voice_on,
+                )
+
+            elif choice == "2":
+                print("\nSample workspace:  A  |  B (duplicate PDF)  |  Conflict  |  Missing")
+                layout = _ask_line("Workspace [default B]: ", "B").strip()
+                if layout not in {"A", "B", "Conflict", "Missing"}:
+                    print("Invalid workspace. Use A, B, Conflict, or Missing.")
+                    continue
+                use_ai = _prompt_yes_no("Use Gemini AI suggestion for duplicate PDF?")
+                pref = _ask_line("Preference for Gemini (Enter for default): ") if use_ai else None
+                use_chain = _prompt_yes_no("Enable chained Workflow 2 (ZIP + summary + .eml draft)?")
+                samples = prepare_samples(DEFAULT_RUNTIME_DIR)
+                status = labpack_run(
+                    samples / layout,
+                    DEFAULT_RUNTIME_DIR,
+                    ai=use_ai,
+                    preference=pref or None,
+                    chain=use_chain,
+                    lang=lang,
+                )
+                done_msg = (
+                    f"सबमिशन स्थिति: {status}" if lang == "hi" else f"LabPack finished with status: {status}."
+                )
+                _maybe_speak(done_msg, lang, voice_on)
+
+            elif choice == "3":
+                t_path = _ask_line(
+                    "Target folder [default demo_workspaces/Folder_A]: ",
+                    str(DEFAULT_DEMO_DIR / "Folder_A"),
+                )
+                cmd_test_unsafe(argparse.Namespace(target=t_path, workflow=DEFAULT_WORKFLOW_ID))
+                _maybe_speak(
+                    "असुरक्षित कार्रवाई ब्लॉक कर दी गई है।" if lang == "hi" else "Unsafe action was blocked.",
+                    lang,
+                    voice_on,
+                )
+
+            elif choice == "4":
+                cmd_log(argparse.Namespace(limit=15))
+
+            elif choice == "5":
+                cmd_undo(argparse.Namespace(run_id=None))
+
+            elif choice == "6":
+                cmd_reset_demo(argparse.Namespace())
+
+            elif choice == "7":
+                lang = "hi" if lang == "en" else "en"
+                msg = "भाषा बदलकर हिंदी हो गई है।" if lang == "hi" else "Language switched to English."
+                print(msg)
+                _maybe_speak(msg, lang, voice_on)
+
+            elif choice == "8":
+                if not sarvam_ok:
+                    print("SARVAM_API_KEY is not configured in .env.")
+                else:
+                    voice_on = not voice_on
+                    msg = (
+                        ("आवाज़ चालू है।" if lang == "hi" else "Voice output enabled.")
+                        if voice_on
+                        else ("आवाज़ बंद है।" if lang == "hi" else "Voice output disabled.")
+                    )
+                    print(msg)
+                    _maybe_speak(msg, lang, voice_on)
+
+            else:
+                print("Please choose a number from 0 to 8.")
+        except (EOFError, KeyboardInterrupt):
+            print("\nCancelled current action. Returning to menu.")
+        except Exception as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command is None:
-        _print_quick_start()
-        return 0
+        return _interactive_agent()
     try:
         return int(args.func(args))
     except Exception as exc:

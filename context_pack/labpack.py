@@ -41,7 +41,11 @@ def snapshot(root, actions, dest=DEST, roles=ROLES):
     for p in (root/"Ready",root/dest):
         if linked(p):
             raise ValueError("Linked output refused")
-    allowed = set(roles.values())
+    allowed = set(roles.values()) | {
+        f"{Path(dest).name}.zip",
+        "submission_summary.txt",
+        "submission_draft.eml",
+    }
     if (root/dest).exists():
         for p in (root/dest).iterdir():
             if p.name not in allowed or linked(p) or not p.is_file():
@@ -85,8 +89,8 @@ def recommend(found, preference, dest=DEST):
     return picks
 
 
-def run(root, runtime, ask=input, show=print, block=False, *, ai=False, preference=None):
-    steps = workflow(root, runtime, show, block, ai=ai, preference=preference)
+def run(root, runtime, ask=input, show=print, block=False, *, ai=False, preference=None, chain=False, lang="en"):
+    steps = workflow(root, runtime, show, block, ai=ai, preference=preference, chain=chain, lang=lang)
     try:
         question = next(steps)
         while True:
@@ -95,10 +99,36 @@ def run(root, runtime, ask=input, show=print, block=False, *, ai=False, preferen
         return done.value
 
 
-def workflow(root, runtime, show, block=False, *, ai=False, preference=None, recipe=None):
+def workflow(root, runtime, show, block=False, *, ai=False, preference=None, recipe=None, chain=False, lang="en"):
     """The CLI and local API pause at the same approval gates."""
+    from .packager import EMAIL_DRAFT_NAME, SUMMARY_NAME, package_submission
+
     roles = recipe.roles if recipe else ROLES
     dest = recipe.destination if recipe else DEST
+
+    def maybe_chain():
+        if not chain:
+            return
+        zip_name = f"{Path(dest).name}.zip"
+        prompt = (
+            f"Run chained Workflow 2: create {zip_name}, {SUMMARY_NAME}, and draft {EMAIL_DRAFT_NAME}? [y/N] "
+            if lang != "hi"
+            else f"अगला वर्कफ़्लो चलाएँ: {zip_name}, {SUMMARY_NAME} और ड्राफ्ट {EMAIL_DRAFT_NAME} बनाएँ? [y/N] "
+        )
+        answer = (yield dict(kind="chain", zip_name=zip_name, eml_name=EMAIL_DRAFT_NAME,
+                             summary_name=SUMMARY_NAME, prompt=prompt)).strip().lower()
+        if answer != "y":
+            log("CHAIN_SKIPPED", "Chained packaging skipped. Verified folder kept intact.")
+            return
+        log("CONSENT", "Chained ZIP and email draft workflow approved.")
+        pkg = package_submission(root, dest, roles, lang=lang, runtime=runtime)
+        show(f"PACKAGED {pkg['zip_name']} ({pkg['zip_size_bytes']} bytes)")
+        show(f"DRAFT {pkg['eml_name']}")
+        show(f"SUMMARY {pkg['summary_name']}")
+        if lang == "hi":
+            log("COMPLETE", f"सभी 3 फ़ाइलें और ZIP ({pkg['zip_name']}) + ईमेल ड्राफ्ट ({pkg['eml_name']}) तैयार हैं।")
+        else:
+            log("COMPLETE", f"Chained workflow verified: {pkg['zip_name']}, {pkg['summary_name']}, and draft {pkg['eml_name']}.")
 
     def log(status, message):
         append_audit(status,"lab04",message,runtime_dir=runtime)
@@ -180,7 +210,9 @@ def workflow(root, runtime, show, block=False, *, ai=False, preference=None, rec
             pending.append(step)
             show(("REPLACE " if step.status=="NEEDS_APPROVAL" else "CREATE ")+step.dst)
         if not pending:
-            return log("COMPLETE", "3/3 files verified. Already up to date. Nothing written to Ready.")
+            log("COMPLETE", "3/3 files verified. Already up to date. Nothing written to Ready.")
+            yield from maybe_chain()
+            return "COMPLETE"
         if (yield dict(kind="preview", changes=[a.model_dump() for a in pending], prompt="Proceed with this plan? [y/N] ")).strip().lower()!="y":
             return log("CANCEL","Preview declined. Nothing copied.")
         approved = set()
@@ -197,7 +229,9 @@ def workflow(root, runtime, show, block=False, *, ai=False, preference=None, rec
         after = snapshot(root, actions, dest, roles)
         if any(after[a.dst]!=before[a.src] or after[a.src]!=before[a.src] for a in actions):
             return log("FAILED","Content mismatch. Do not submit.")
-        return log("COMPLETE",f"3/3 files match original bytes. Open {root/dest}")
+        log("COMPLETE",f"3/3 files match original bytes. Open {root/dest}")
+        yield from maybe_chain()
+        return "COMPLETE"
     except (ValueError,OSError) as e:
         return log("FAILED",str(e))
 
@@ -218,6 +252,7 @@ def command(args):
         raise ValueError("Run --block separately from --ai")
     runtime = BASE / "runtime"
     samples = prepare_samples(runtime)
-    status = run(samples / args.layout, runtime, block=args.block, ai=args.ai, preference=args.prompt)
+    status = run(samples / args.layout, runtime, block=args.block, ai=args.ai, preference=args.prompt,
+                 chain=getattr(args, "chain", False), lang=getattr(args, "lang", "en"))
     expected = "BLOCKED" if args.block else "COMPLETE"
     return 0 if status == expected else 1
