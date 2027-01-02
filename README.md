@@ -39,6 +39,10 @@ Open **[the app](http://127.0.0.1:8000/)**. Leave the terminal open. [Health](ht
 
 Installing dependencies initially needs internet access or cached packages. Keep this single-user demo on loopback with **one worker**. Your teammate starts a separate server on their own computer.
 
+### Public prototype hosting
+
+The app remains restricted to loopback unless configured otherwise. For a hosted prototype, set `CONTEXT_PACK_ALLOWED_HOSTS` in the hosting dashboard to the exact public hostname, without `https://` or a port (for example, `contextpack-46kf.onrender.com`). The local hostnames remain allowed, and wildcard hosts are rejected. Keep the service to one worker and use synthetic demo files only.
+
 ### Verify the installation
 
 From the repository root, run this check in a second terminal. It uses temporary folders and a local test client, so you can run it before starting Uvicorn.
