@@ -1,4 +1,5 @@
 """Single-user, loopback-only demo. Use one Uvicorn worker."""
+import os
 from threading import Lock
 from time import monotonic
 from typing import Literal
@@ -15,7 +16,22 @@ from .labpack import BASE, prepare_samples, workflow
 from .voice import has_sarvam_key, synthesize_speech, transcribe_audio
 
 app = FastAPI(title="ContextPack | LabPack", version="0.2")
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+DEFAULT_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
+
+
+def _configured_allowed_hosts() -> list[str]:
+    raw_hosts = os.getenv("CONTEXT_PACK_ALLOWED_HOSTS")
+    if raw_hosts is None:
+        return list(DEFAULT_ALLOWED_HOSTS)
+    hosts = [host.strip().lower() for host in raw_hosts.split(",") if host.strip()]
+    if not hosts:
+        raise RuntimeError("CONTEXT_PACK_ALLOWED_HOSTS must contain at least one hostname")
+    if any("*" in host or "://" in host or "/" in host or ":" in host for host in hosts):
+        raise RuntimeError("Use exact hostnames in CONTEXT_PACK_ALLOWED_HOSTS; do not include a scheme or port")
+    return list(dict.fromkeys((*DEFAULT_ALLOWED_HOSTS, *hosts)))
+
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=_configured_allowed_hosts())
 RUNTIME = BASE / "runtime"
 lock = Lock()
 waiting = {}

@@ -60,6 +60,22 @@ def test_limits(client):
     assert client.post("/runs", json={}, headers={"Origin":"https://example.org"}).status_code == 403
 
 
+def test_allowed_hosts_default_to_localhost_and_accept_exact_deployment_host(monkeypatch):
+    monkeypatch.delenv("CONTEXT_PACK_ALLOWED_HOSTS", raising=False)
+    assert api._configured_allowed_hosts() == ["127.0.0.1", "localhost"]
+    monkeypatch.setenv("CONTEXT_PACK_ALLOWED_HOSTS", "contextpack-46kf.onrender.com")
+    assert api._configured_allowed_hosts() == [
+        "127.0.0.1", "localhost", "contextpack-46kf.onrender.com"
+    ]
+
+
+@pytest.mark.parametrize("bad_hosts", ["", "*.onrender.com", "https://contextpack.onrender.com", "contextpack.onrender.com:443"])
+def test_allowed_hosts_reject_invalid_entries(monkeypatch, bad_hosts):
+    monkeypatch.setenv("CONTEXT_PACK_ALLOWED_HOSTS", bad_hosts)
+    with pytest.raises(RuntimeError, match="CONTEXT_PACK_ALLOWED_HOSTS"):
+        api._configured_allowed_hosts()
+
+
 def test_stale_preview(client):
     plan = start(client, "A")
     (api.RUNTIME / "lab_samples/A/Downloads/Lab04_report.pdf").write_bytes(b"changed")
