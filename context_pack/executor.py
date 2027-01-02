@@ -19,7 +19,7 @@ DEFAULT_RUNTIME_DIR = Path("runtime")
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def _runtime_paths(runtime_dir: Path | None = None) -> tuple[Path, Path, Path]:
@@ -263,6 +263,8 @@ def execute_actions(
     *,
     approved_ids: set[str] | None = None,
     runtime_dir: Path | None = None,
+    continue_run: dict | None = None,
+    stop_on_error: bool = False,
 ) -> dict[str, Any]:
     """Execute ALLOWED and explicitly approved NEEDS_APPROVAL actions and persist run record."""
     root = Path(allowed_root).resolve()
@@ -271,13 +273,25 @@ def execute_actions(
     runs_dir.mkdir(parents=True, exist_ok=True)
 
     run_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
+    if continue_run is not None:
+        # Extend only an intact, still-active journal from this same workflow.
+        run_id = continue_run["run_id"]
+        if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z_[a-f0-9]{8}", run_id):
+            raise ValueError("Invalid run ID.")
+        saved = json.loads((runs_dir / f"{run_id}.json").read_text(encoding="utf-8"))
+        if (saved != continue_run or saved["undone"] or saved["root"] != str(root)
+                or saved["workflow_id"] != manifest.id or saved["errors"] or saved["skipped"]
+                or _undo_state(saved, backups_dir)[0] != saved.get("undo_state")):
+            raise ValueError("Run changed before packaging. Start again.")
     backup_run_dir = backups_dir / run_id
 
-    executed_ops: list[dict[str, Any]] = []
+    executed_ops: list[dict[str, Any]] = list(continue_run["operations"]) if continue_run else []
     errors: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
 
     for action in validated_actions:
+        if stop_on_error and (errors or skipped):
+            break
         if action.status == "BLOCKED":
             reason = action.block_reason or "Blocked by Zero-Trust Safety Gateway."
             append_audit("BLOCKED", action.tool, f"{action.id}: {reason}", runtime_dir=runtime_dir)
@@ -343,7 +357,9 @@ def execute_actions(
     except (ValueError, OSError) as exc:
         run_record["undo_blocked"] = str(exc)
     run_file = runs_dir / f"{run_id}.json"
-    run_file.write_text(json.dumps(run_record, indent=2), encoding="utf-8")
+    temporary = run_file.with_suffix(".tmp")
+    temporary.write_text(json.dumps(run_record, indent=2), encoding="utf-8")
+    temporary.replace(run_file)
     return run_record
 
 
@@ -526,7 +542,7 @@ def list_runs(*, runtime_dir: Path | None = None) -> list[dict[str, Any]]:
             records.append(json.loads(path.read_text(encoding="utf-8")))
         except Exception:
             continue
-    return records
+    return sorted(records, key=lambda r: r.get("timestamp", ""), reverse=True)
 
 
 def get_latest_undoable_run(*, runtime_dir: Path | None = None) -> dict[str, Any] | None:

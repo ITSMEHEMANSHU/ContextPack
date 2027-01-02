@@ -113,3 +113,70 @@ def test_sarvam_stt_and_tts_mocked(monkeypatch):
         assert tts["language_code"] == "hi-IN"
         tts_call = mock_client.post.call_args_list[1]
         assert tts_call.kwargs["json"]["target_language_code"] == "hi-IN"
+
+
+def _run_b(client, *answers):
+    state = client.post("/runs", json={"layout": "B", "chain": True}).json()
+    for answer in answers:
+        state = _reply(client, state, answer)
+    return state
+
+
+def _outputs():
+    return api.RUNTIME / "lab_samples" / "B" / DEST
+
+
+def _undo():
+    from context_pack.executor import undo_run, get_latest_undoable_run
+    record = get_latest_undoable_run(runtime_dir=api.RUNTIME)
+    result = undo_run(record["run_id"], runtime_dir=api.RUNTIME, confirm=lambda _: True)
+    assert not result["errors"]
+
+
+@pytest.mark.parametrize("source", [True, False])
+def test_edit_during_chain_stops_packaging(client, source):
+    state = _run_b(client, "y", "2", "y")
+    assert state["question"]["kind"] == "chain"
+    target = (api.RUNTIME / "lab_samples/B/Downloads/Lab04_report_v2.pdf"
+              if source else _outputs() / "report.pdf")
+    target.write_bytes(b"edited")
+    assert _reply(client, state, "y")["status"] == "FAILED"
+    assert not list(_outputs().glob("*.zip"))
+
+
+@pytest.mark.parametrize("package", ["", "y"])
+def test_archive_and_undo_chain(client, package):
+    assert _run_b(client, "y", "2", "y", "y")["status"] == "COMPLETE"
+    def contents():
+        return {p.name: p.read_bytes() for p in _outputs().glob("*")}
+    original = contents()
+    assert len(original) == 6
+    state = _run_b(client, "y", "1", "y", "REPLACE")
+    assert state["question"]["archive"]
+    assert _reply(client, state, "")["status"] == "CANCEL"
+    assert contents() == original
+    assert _run_b(client, "y", "1", "y", "REPLACE", "REPLACE", package)["status"] == "COMPLETE"
+    assert len(contents()) == (6 if package else 3)
+    assert contents()["report.pdf"] != original["report.pdf"]
+    if package:
+        with zipfile.ZipFile(_outputs() / "DEMO017_DSA_L04.zip") as z:
+            assert z.read("report.pdf") == contents()["report.pdf"]
+    else:
+        assert client.get("/result/B/DEMO017_DSA_L04.zip").status_code == 404
+    _undo()
+    assert contents() == original
+    _undo()
+    assert not contents()
+
+
+def test_repackage_protects_existing_and_respects_edits(client):
+    _run_b(client, "y", "2", "y", "y")
+    draft = _outputs() / "submission_draft.eml"
+    draft.write_bytes(b"my draft")
+    state = _run_b(client, "y", "2")
+    assert draft.name in state["question"]["existing"]
+    assert _reply(client, state, "y")["status"] == "COMPLETE"
+    _undo()
+    assert draft.read_bytes() == b"my draft"
+    with pytest.raises(ValueError, match="changed"):
+        _undo()

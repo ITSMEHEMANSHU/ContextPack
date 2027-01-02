@@ -420,7 +420,9 @@ function App() {
   const msgs = run?.messages || []
   const plans = msgs.filter(m => m.startsWith('PLAN '))
   const packaged = done && msgs.some(m => m.startsWith('PACKAGED '))
-  const title = t.headings[k || run?.status] || ''
+  const title = q?.archive
+    ? (lang === 'hi' ? 'पुराना पैकेज सुरक्षित रखें?' : 'Archive the previous package?')
+    : t.headings[k || run?.status] || ''
   const history = async () => { try { setLogs(await request('/history')); setError('') } catch (e) { setError(e.message) } }
   const reset = () => { setRun(null); setError(''); setWorkspace(''); setStageReview(false); setSelected([]); setFolderName(''); setVoiceNote('') }
   const scope = custom ? 'runtime/custom/' + workspace + '/' : 'runtime/lab_samples/' + layout + '/'
@@ -486,7 +488,9 @@ function App() {
             <div className="sidehead" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
               <h2 style={{ marginBottom: 0 }}>{stageReview ? t.reviewSelected : run ? title : t.configure}</h2>
               {run && (
-                <button className="light" disabled={speaking} onClick={() => speakText(speakable)}>
+                <button className="light" disabled={speaking} onClick={() => {
+                  if (!sarvamReady || window.confirm(lang === 'hi' ? 'आवाज़ के लिए यह टेक्स्ट Sarvam AI को भेजें?' : 'Send this prompt or status to Sarvam AI for speech?')) speakText(speakable)
+                }}>
                   <Volume2 size={16} />{speaking ? t.speaking : t.speak}
                 </button>
               )}
@@ -566,7 +570,7 @@ function App() {
                       {recording ? t.recording : t.mic}
                     </button>
                   </div>
-                  <p className="hint">{sarvamReady ? 'Powered by Sarvam AI (Saaras STT) with browser fallback.' : 'Using browser Speech Recognition (Hindi / English).'}</p>
+                  <p className="hint">{sarvamReady ? 'Speak sends recorded audio to Sarvam AI for transcription. Click again to stop.' : 'Speech recognition may send audio to your browser provider.'}</p>
                 </>}
 
                 {!block && (
@@ -596,6 +600,7 @@ function App() {
                 <b>Write</b> {target}<br />
                 <b>Log</b> runtime/audit_log.jsonl
               </div>
+              <p className="hint">{lang === 'hi' ? 'अनुमति मिलने पर पुराने पैकेज PreviousPackages में रखे जाएँगे।' : 'With your approval, outdated packages move to PreviousPackages before files change.'}</p>
               <p>{block ? 'Test the policy without deleting anything.' : ai ? 'Gemini will require separate permission.' : t.scopeNote}</p>
             </>}
 
@@ -632,13 +637,16 @@ function App() {
             {k === 'replace' && <>
               <div className="notice">
                 <b>Existing file</b> {q.target}<br />
-                <b>Replace with</b> {q.source}
+                <b>{q.archive ? 'Move to' : 'Replace with'}</b> {q.source}
               </div>
               <p>{t.replaceNote}</p>
             </>}
 
             {k === 'chain' && <>
               <p>{t.chainDesc}</p>
+              {!!q.existing?.length && <p className="notice">
+                {lang === 'hi' ? 'बैकअप के बाद ये फ़ाइलें बदलें:' : 'Approval backs up and replaces these files:'} {q.existing.join(', ')}
+              </p>}
               <div className="notice">
                 <div><Package size={15} style={{ verticalAlign: 'middle' }} /> <b>ZIP:</b> {q.zip_name}</div>
                 <div><FileText size={15} style={{ verticalAlign: 'middle' }} /> <b>Summary:</b> {q.summary_name}</div>
@@ -653,7 +661,7 @@ function App() {
                 </button>
                 {k !== 'choose' && (
                   <button className="primary" disabled={busy} onClick={() => reply(k === 'replace' ? 'REPLACE' : 'y')}>
-                    {{ scope: t.allowAccess, preview: t.approvePlan, gemini: t.sendGemini, replace: t.replaceFile, chain: t.runChain }[k]}
+                    {{ scope: t.allowAccess, preview: t.approvePlan, gemini: t.sendGemini, replace: q.archive ? (lang === 'hi' ? 'सुरक्षित रखें' : 'Archive previous files') : t.replaceFile, chain: t.runChain }[k]}
                     <ArrowRight />
                   </button>
                 )}

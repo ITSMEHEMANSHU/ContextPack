@@ -29,3 +29,7 @@ Run `python benchmark.py` in an activated environment for practice. Use `python 
 ## Scope
 
 LabPack currently targets a fixed lab and three file types. It does not grade code, read PDF meaning, or upload work to a college portal. A shared service would require isolated user workspaces, persistent session state and concurrency controls. The current application is for single-user local demos.
+
+## Optional second workflow
+
+After the user approves packaging, LabPack rechecks the selected inputs and creates a verified ZIP, a summary and a local email draft. The browser supports English and Hindi controls, optional speech input for a preference and playback of prompts. These additions were not part of the original timing study. Workflow sharing still transfers only the seven recipe fields. No email is sent.
