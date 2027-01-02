@@ -13,7 +13,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
-from .executor import append_audit
+from io import BytesIO
 
 SUMMARY_NAME = "submission_summary.txt"
 EMAIL_DRAFT_NAME = "submission_draft.eml"
@@ -118,14 +118,14 @@ def _build_email_draft(
     return msg.as_bytes()
 
 
-def package_submission(
+def build_package(
     root: Path,
     dest: str,
     roles: dict[str, str],
     *,
     lang: str = "en",
     recipient: str = "instructor@example.edu",
-    runtime: Path | None = None,
+    expected: dict[str, bytes],
 ) -> dict[str, Any]:
     """Bundle verified LabPack outputs into a ZIP, summary TXT, and local .eml email draft."""
     target_dir = (root / dest).resolve()
@@ -146,6 +146,8 @@ def package_submission(
         if file_path.is_symlink() or not file_path.is_file():
             raise FileNotFoundError(f"Missing or invalid required submission file: {name}")
         data = file_path.read_bytes()
+        if data != expected[name]:
+            raise ValueError("Submission changed. Recheck your selection before packaging.")
         file_bytes_map[name] = data
         entries.append(
             {
@@ -155,7 +157,7 @@ def package_submission(
             }
         )
 
-    zip_path = target_dir / zip_name
+    zip_path = BytesIO()
     with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, data in file_bytes_map.items():
             zf.writestr(name, data)
@@ -171,28 +173,7 @@ def package_submission(
 
     timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     summary_text = _build_summary_text(folder_name, zip_name, entries, timestamp, lang)
-    summary_path = target_dir / SUMMARY_NAME
-    summary_path.write_text(summary_text, encoding="utf-8")
-
-    zip_bytes = zip_path.read_bytes()
+    zip_bytes = zip_path.getvalue()
     eml_bytes = _build_email_draft(folder_name, zip_name, zip_bytes, entries, lang, recipient)
-    eml_path = target_dir / EMAIL_DRAFT_NAME
-    eml_path.write_bytes(eml_bytes)
-
-    if runtime is not None:
-        append_audit(
-            "CHAINED",
-            "packager",
-            f"Created verified {zip_name}, {SUMMARY_NAME}, and draft {EMAIL_DRAFT_NAME} (lang={lang}).",
-            runtime_dir=runtime,
-        )
-
-    return {
-        "zip_name": zip_name,
-        "zip_size_bytes": len(zip_bytes),
-        "eml_name": EMAIL_DRAFT_NAME,
-        "summary_name": SUMMARY_NAME,
-        "summary_text": summary_text,
-        "lang": lang,
-        "files": entries,
-    }
+    return {zip_name: zip_bytes, SUMMARY_NAME: summary_text.encode("utf-8"),
+            EMAIL_DRAFT_NAME: eml_bytes}

@@ -39,7 +39,7 @@ python cli.py run --workflow smart-workspace-organizer --target demo_workspaces/
 ## Other Commands
 
 ```bash
-python cli.py                                  # Quick-start help screen
+python cli.py                                  # Interactive workflow menu
 python cli.py run --workflow workflows/lab_submission_prep.rings.json --target demo_workspaces/Folder_B --prompt "Prioritize PDFs and Python scripts"
 python cli.py undo --run-id <run_id>           # Undo a specific run
 python cli.py log --limit 50                   # Show more audit entries

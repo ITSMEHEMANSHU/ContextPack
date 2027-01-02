@@ -1,5 +1,7 @@
 """RP-3 rehearsal for ContextPack. Only use the supplied synthetic folders."""
 from shutil import copytree
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 import os
 import re
 import stat
@@ -50,8 +52,9 @@ def snapshot(root, actions, dest=DEST, roles=ROLES):
         for p in (root/dest).iterdir():
             if p.name not in allowed or linked(p) or not p.is_file():
                 raise ValueError("Unexpected output item. Use a clean demo folder.")
-    return {key:(root/key).read_bytes() if (root/key).exists() else None
-            for a in actions for key in (a.src,a.dst)}
+    keys = {key for a in actions for key in (a.src, a.dst)}
+    keys.update(f"{dest}/{name}" for name in allowed - set(roles.values()))
+    return {key: (root/key).read_bytes() if (root/key).exists() else None for key in keys}
 
 def recommend(found, preference, dest=DEST):
     """Only expose approved relative candidates. Model actions never reach the executor."""
@@ -101,12 +104,12 @@ def run(root, runtime, ask=input, show=print, block=False, *, ai=False, preferen
 
 def workflow(root, runtime, show, block=False, *, ai=False, preference=None, recipe=None, chain=False, lang="en"):
     """The CLI and local API pause at the same approval gates."""
-    from .packager import EMAIL_DRAFT_NAME, SUMMARY_NAME, package_submission
+    from .packager import EMAIL_DRAFT_NAME, SUMMARY_NAME, build_package
 
     roles = recipe.roles if recipe else ROLES
     dest = recipe.destination if recipe else DEST
 
-    def maybe_chain():
+    def maybe_chain(verified, previous=None):
         if not chain:
             return
         zip_name = f"{Path(dest).name}.zip"
@@ -115,20 +118,48 @@ def workflow(root, runtime, show, block=False, *, ai=False, preference=None, rec
             if lang != "hi"
             else f"अगला वर्कफ़्लो चलाएँ: {zip_name}, {SUMMARY_NAME} और ड्राफ्ट {EMAIL_DRAFT_NAME} बनाएँ? [y/N] "
         )
-        answer = (yield dict(kind="chain", zip_name=zip_name, eml_name=EMAIL_DRAFT_NAME,
+        existing = [name for name in (zip_name, SUMMARY_NAME, EMAIL_DRAFT_NAME)
+                    if verified[f"{dest}/{name}"] is not None]
+        if existing:
+            prompt = "Back up and replace " + ", ".join(existing) + "? [y/N] "
+        answer = (yield dict(kind="chain", existing=existing, zip_name=zip_name, eml_name=EMAIL_DRAFT_NAME,
                              summary_name=SUMMARY_NAME, prompt=prompt)).strip().lower()
         if answer != "y":
             log("CHAIN_SKIPPED", "Chained packaging skipped. Verified folder kept intact.")
             return
         log("CONSENT", "Chained ZIP and email draft workflow approved.")
-        pkg = package_submission(root, dest, roles, lang=lang, runtime=runtime)
-        show(f"PACKAGED {pkg['zip_name']} ({pkg['zip_size_bytes']} bytes)")
-        show(f"DRAFT {pkg['eml_name']}")
-        show(f"SUMMARY {pkg['summary_name']}")
-        if lang == "hi":
-            log("COMPLETE", f"सभी 3 फ़ाइलें और ZIP ({pkg['zip_name']}) + ईमेल ड्राफ्ट ({pkg['eml_name']}) तैयार हैं।")
-        else:
-            log("COMPLETE", f"Chained workflow verified: {pkg['zip_name']}, {pkg['summary_name']}, and draft {pkg['eml_name']}.")
+        def recheck():
+            if (linked(root) or candidates(root, roles) != found
+                    or snapshot(root, actions, dest, roles) != verified):
+                raise ValueError("Files changed before packaging. Start a new run.")
+
+        recheck()
+        expected = {Path(a.dst).name: before[a.src] for a in actions}
+        files = build_package(root, dest, roles, lang=lang, expected=expected)
+        # Publish through the normal executor so backups and undo cover both steps.
+        with TemporaryDirectory(dir=root, prefix=".pack-") as staging:
+            copies = []
+            for name, data in files.items():
+                path = Path(staging) / name
+                path.write_bytes(data)
+                copies.append(PlannedAction(id=name, tool="copy_file",
+                    src=f"{path.parent.name}/{name}", dst=f"{dest}/{name}",
+                    reason="Publish approved submission package"))
+            checked = validate_plan(copies, POLICY, root)
+            if any(a.status == "BLOCKED" for a in checked):
+                raise ValueError("Package destination rejected.")
+            recheck()
+            record = execute_actions(checked, POLICY, root, approved_ids=set(existing),
+                                     runtime_dir=runtime, continue_run=previous, stop_on_error=True)
+        if record["errors"] or record["skipped"] or any(
+                (root/dest/name).read_bytes() != data for name, data in files.items()):
+            raise ValueError("Package incomplete. Inspect history and undo before retrying.")
+        show(f"PACKAGED {zip_name} ({len(files[zip_name])} bytes)")
+        show(f"DRAFT {EMAIL_DRAFT_NAME}")
+        show(f"SUMMARY {SUMMARY_NAME}")
+        log("CHAINED", f"Verified {zip_name}, {SUMMARY_NAME} and {EMAIL_DRAFT_NAME}.")
+        log("COMPLETE", "Package ready. Email unsent." if lang == "en" else
+            "\u092a\u0948\u0915\u0947\u091c \u0924\u0948\u092f\u093e\u0930 \u0939\u0948\u0964")
 
     def log(status, message):
         append_audit(status,"lab04",message,runtime_dir=runtime)
@@ -136,7 +167,7 @@ def workflow(root, runtime, show, block=False, *, ai=False, preference=None, rec
         return status
     mode = "Gemini (separate permission required)" if ai and not block else "Offline rules"
     show(f"LabPack | Synthetic DSA Lab 04 | {root}\nRead Course and Downloads. "
-         f"Check and write only {dest}. Record local activity in {runtime}. "
+         f"Write {dest}. Approved prior packages move to PreviousPackages. Use temporary staging. Record local activity in {runtime}. "
          f"{mode}. No deletion. Each replacement needs separate consent.")
     if (yield dict(kind="scope", prompt="Allow this scope? [y/N] ")).strip().lower() != "y":
         show("Cancelled before inspection.")
@@ -211,7 +242,7 @@ def workflow(root, runtime, show, block=False, *, ai=False, preference=None, rec
             show(("REPLACE " if step.status=="NEEDS_APPROVAL" else "CREATE ")+step.dst)
         if not pending:
             log("COMPLETE", "3/3 files verified. Already up to date. Nothing written to Ready.")
-            yield from maybe_chain()
+            yield from maybe_chain(before)
             return "COMPLETE"
         if (yield dict(kind="preview", changes=[a.model_dump() for a in pending], prompt="Proceed with this plan? [y/N] ")).strip().lower()!="y":
             return log("CANCEL","Preview declined. Nothing copied.")
@@ -221,16 +252,37 @@ def workflow(root, runtime, show, block=False, *, ai=False, preference=None, rec
                 if (yield dict(kind="replace", target=step.dst, source=step.src, prompt=f"Replace {step.dst} with {step.src}? Type REPLACE: ")).strip()!="REPLACE":
                     return log("CANCEL",f"Replacement declined for {step.dst}. Nothing copied.")
                 approved.add(step.id)
+        # Only these three generated names can move, never a user-selected source.
+        old = [name for name in (f"{Path(dest).name}.zip", SUMMARY_NAME, EMAIL_DRAFT_NAME)
+               if before[f"{dest}/{name}"] is not None]
+        policy = POLICY
+        if old:
+            archive = f"PreviousPackages/{uuid4().hex}"
+            prompt = f"Move {', '.join(old)} to {archive} before updating the submission? Type REPLACE: "
+            if (yield dict(kind="replace", archive=True, target=", ".join(old),
+                           source=archive, prompt=prompt)).strip() != "REPLACE":
+                return log("CANCEL", "Archive declined. Nothing changed.")
+            if linked(root/"PreviousPackages") or (root/archive).exists() or linked(root/archive):
+                raise ValueError("Invalid previous package directory.")
+            policy = POLICY.model_copy(update={
+                "allowed_tools": [*POLICY.allowed_tools, "move_file"],
+                "require_approval_for": [*POLICY.require_approval_for, "move_file"]})
+            moves = validate_plan([PlannedAction(id=name, tool="move_file", src=f"{dest}/{name}",
+                dst=f"{archive}/{name}", reason="Archive previous package") for name in old], policy, root)
+            if any(a.status != "NEEDS_APPROVAL" for a in moves):
+                raise ValueError("Archive move refused.")
+            pending = moves + pending
+            approved.update(old)
         if candidates(root, roles)!=found or snapshot(root, actions, dest, roles)!=before or validate_plan(actions,POLICY,root)!=plan:
             return log("STOP","Files changed after preview. Run again for a new plan.")
-        result = execute_actions(pending,POLICY,root,approved_ids=approved,runtime_dir=runtime)
+        result = execute_actions(pending,policy,root,approved_ids=approved,runtime_dir=runtime,stop_on_error=True)
         if result.get("errors") or result.get("skipped"):
             return log("FAILED","Partial result possible. Check the log before retrying.")
         after = snapshot(root, actions, dest, roles)
         if any(after[a.dst]!=before[a.src] or after[a.src]!=before[a.src] for a in actions):
             return log("FAILED","Content mismatch. Do not submit.")
         log("COMPLETE",f"3/3 files match original bytes. Open {root/dest}")
-        yield from maybe_chain()
+        yield from maybe_chain(after, result)
         return "COMPLETE"
     except (ValueError,OSError) as e:
         return log("FAILED",str(e))

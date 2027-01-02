@@ -8,7 +8,7 @@ ContextPack lets students share the steps for preparing a lab submission while k
 
 [Quick start](#quick-start) · [First run](#first-run) · [Share a workflow](#share-a-workflow) · [Test the features](#test-the-features) · [Code guide](#code-guide) · [Troubleshooting](#troubleshooting)
 
-[Project details and results](docs/PROJECT.md) · [Four-minute recording plan](docs/DEMO.md) · [Additional terminal commands](docs/CLI.md)
+[Project details and results](docs/PROJECT.md) · [Solo video script and recording cues](docs/DEMO.md) · [Additional terminal commands](docs/CLI.md)
 
 ## Quick start
 
@@ -54,7 +54,7 @@ Expect **1 passed**. This checks health, prepares three files, repeats the same 
 
 Use **B · Revised report** to see how ContextPack handles a choice that a simple file copy cannot resolve.
 
-1. Select **Standard** output names, **Revised PDF**, workspace **B** and **Offline**. Leave **Test a blocked deletion instead** unchecked.
+1. Select **Standard** output names, **Revised PDF**, workspace **B** and **Offline**. For a three-file first run, uncheck **Chain Workflow 2** (on by default in the browser). Leave **Test a blocked deletion instead** unchecked.
 2. Choose **Review permissions**. Read which folders LabPack can inspect and where it can write. Select **Allow access**.
 3. Choose `Lab04_report_v2.pdf` from the two candidates. The suggestion is optional. You decide what goes into the final folder.
 4. Check the preview against the table below. Select **Approve plan**.
@@ -67,6 +67,30 @@ Use **B · Revised report** to see how ContextPack handles a choice that a simpl
 | `Course/Evidence/Week4/Lab04_output.png` | `output.png` | The search descends into subfolders. |
 
 **What “verified” means:** the destination bytes match the selected source bytes. A PDF with the wrong academic content could still pass. Open the files before submitting.
+
+## Package a submission
+
+Repeat B with **Chain Workflow 2** checked and the same PDF. Even if the files already match, a separate question lets you **Skip** or **Create ZIP & email draft**. This is a fixed two-step workflow. No API key is needed for packaging.
+
+| Download | What to inspect |
+| --- | --- |
+| `DEMO017_DSA_L04.zip` | Exactly the Java, PDF and PNG files. Labelled output adds `_Labelled` to the archive name. |
+| `submission_summary.txt` | UTC time, file sizes and abbreviated SHA-256 fingerprints. |
+| `submission_draft.eml` | Unsent message with the ZIP attached. Open in a mail client, replace the example recipient and review the contents. The app sends nothing. |
+
+**Compose in Gmail** opens a new message in your browser with a suggested subject and body. Download the ZIP, enter the recipient and attach the ZIP yourself before sending. This link sends the subject and message text to Gmail when opened. It cannot attach local files. The .eml option uses your computer's default mail application.
+
+Changing a selected file can make the last package obsolete. Approve **Archive previous files** to move the old ZIP, draft and summary to `PreviousPackages/<id>/` inside the workspace before the new copies are made. Declining cancels the change. Skipping packaging after a change leaves only the current files in Ready. Repackaging unchanged files asks before backing up and replacing existing outputs.
+
+LabPack checks inputs and outputs again after packaging approval. If they changed, start again. The executor records the archive moves, copies and new package together for undo. Packaging alone gets its own run. Later edits can block undo. Review the preview before confirming. Downloads saved elsewhere are independent copies.
+
+### Voice and language
+
+Use the language button to switch between English and Hindi. It also sets the summary and draft language. Some prompts and log entries remain in English. Language, packaging, AI and approvals stay local to each user and are separate from exported recipe settings.
+
+**Speak** fills the Gemini preference field. Stop recording and review the transcript before continuing. The browser converts recordings to 16 kHz mono WAV. Stop after speaking or wait for the 25-second limit. On a provider error the existing preference stays intact. Select **Browser microphone** and speak again, or focus the text area and use Windows + H. Dictation updates the editable text only. The report dropdown is a separate recipe setting.
+
+**Listen** reads the current workflow panel, including instructions, choices and available actions. It excludes the sidebar and collapsed details. Choose **Stop** to interrupt. With Sarvam configured, review the confirmation before sharing visible text for playback. Neither control authorizes file changes. With a local `SARVAM_API_KEY`, audio or spoken text goes to Sarvam AI. Without a key the app tries browser speech features, which may use an external provider. Use synthetic data and allow microphone access only for the demo. Gemini suggestions need a separate `GEMINI_API_KEY` and consent. Restart the server after editing `.env`. Never put secrets in Git or a recording.
 
 ## Share a workflow
 
@@ -92,7 +116,7 @@ Only naming and report preference vary in this version. The other fields describ
 
 ## Test the features
 
-Use **New run** between scenarios. Bundled folders are copied into `runtime/lab_samples/` on first use. Later runs reuse those copies, so a completed scenario can look different on the next attempt.
+Leave Workflow 2 unchecked for this table unless testing packaging. Use **New run** between scenarios. Bundled folders are copied into `runtime/lab_samples/` on first use. Later runs reuse those copies, so a completed scenario can look different on the next attempt.
 
 | Scenario | What to do | What to watch for |
 | --- | --- | --- |
@@ -142,6 +166,9 @@ For the first run, answer `y` to allow access, choose the number next to the rev
 
 | PowerShell command | Purpose |
 | --- | --- |
+| `& $py cli.py` | Open the interactive menu, including language and voice settings. |
+| `& $py cli.py labpack B --chain --lang hi` | Request packaging with a Hindi summary and draft. Use `en` for English. |
+| `& $py cli.py stt --help` and `& $py cli.py tts --help` | Inspect the Sarvam audio file commands. |
 | `& $py cli.py labpack B --ai --prompt "Prefer the original draft"` | Ask for a suggestion after a separate metadata consent step. |
 | `& $py cli.py labpack A --block` | Allow the scope and check for `BLOCKED`. |
 | `& $py cli.py log --limit 20` | Read recent local activity. |
@@ -152,7 +179,7 @@ For the first run, answer `y` to allow access, choose the number next to the rev
 
 ### Undo a run
 
-Recovery is terminal-only. Check the run ID, affected paths and operation list before confirming. Close any editors that might save changes during recovery.
+Recovery is terminal-only. When replacing files, a separate archive prompt may also request `REPLACE`. Check the run ID, affected paths and operation list before confirming. Close any editors that might save changes during recovery.
 
 ```powershell
 Get-ChildItem .\runtime\runs\*.json | Sort-Object LastWriteTime -Descending | Select-Object -First 5 BaseName, LastWriteTime
@@ -213,6 +240,7 @@ The diagram shows a successful run. A denied decision, missing input, rejected s
 | `POST /runs` | `start` validates Start options and begins a bundled scenario. |
 | `POST /workspace` | `selected_folder` accepts FolderSelection and SelectedFile data, stages the selection and begins a custom run. |
 | `POST /reply` | `reply` consumes a single-use token and answer. `advance` drives the generator. `expire` clears stale questions. Pending questions live in memory for ten minutes. |
+| `GET /voice/status`, `POST /voice/stt`, `POST /voice/tts` | [voice.py](context_pack/voice.py) checks configuration, transcribes multipart audio and synthesizes speech. Status reports key presence only. |
 | `GET /history` | `history` returns the 50 most recent local events across runs. |
 | `GET /result/{layout}/{name}` | `result_file` checks the requested workspace and filename before returning a result. |
 
@@ -226,6 +254,7 @@ The diagram shows a successful run. A denied decision, missing input, rejected s
 | [labpack.py](context_pack/labpack.py) | `command` handles CLI options. `prepare_samples` initializes the working folders. `run` supplies terminal answers to the shared `workflow` generator. |
 | [labpack.py](context_pack/labpack.py) | `linked` checks for links and reparse points. `candidates` recursively matches the lab number and file types. `snapshot` records input and output contents so unexpected changes can stop a run. |
 | [labpack.py](context_pack/labpack.py) | `recommend` requests one copy mapping for each required destination. It rejects unknown candidates, duplicate destinations, missing assignments and unsupported operations. `workflow` collects choices, checks the plan again and verifies copied bytes. |
+| [packager.py](context_pack/packager.py) | `build_package` compares the three inputs with the approved bytes, checks every ZIP entry and builds a summary and draft in memory. `maybe_chain` in LabPack stages these bytes and publishes through the executor. |
 | [recipe.py](context_pack/recipe.py) | `LabRecipe.destination` selects the output folder. `roles` maps each extension to an output filename. |
 | [workspace.py](context_pack/workspace.py) | `stage` checks relative names, types, sizes and duplicates, then saves accepted data in a unique local directory. |
 | [planner.py](context_pack/planner.py) | `_build_tool_definitions` describes permitted tools. `generate_plan` requests structured Gemini output. `_strip_json_fences` removes Markdown wrappers before parsing. |
@@ -282,6 +311,7 @@ Open [the interactive API docs](http://127.0.0.1:8000/docs) while the server is 
 | Symptom | Next check |
 | --- | --- |
 | Cloned successfully but the web app is missing | Run `git branch --show-current`. Confirm you have the Manthan checkout and can see `frontend/app.js`. |
+| Form data requires python-multipart | Rerun the requirements installation in the same virtual environment as Uvicorn. The voice route needs this dependency even in offline mode. |
 | Python or a package is missing | Check `python --version`. On Windows try `py -3.11 -m venv .venv`. Run the install and server commands with the same virtual environment. |
 | Browser cannot connect | Keep Uvicorn running. If port 8000 is busy, change the port in both the launch command and URL. |
 | HTTP 429 when starting a run | The server allows 12 pending questions. Finish open runs or wait ten minutes for stale questions to expire. |
