@@ -1,0 +1,2 @@
+- Verify undo
+- Export rings.json

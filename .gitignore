@@ -1,0 +1,9 @@
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+runtime/
+demo_workspaces/_backups/
+
+frontend/node_modules/
